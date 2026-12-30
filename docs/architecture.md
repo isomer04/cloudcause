@@ -328,7 +328,9 @@ borrow the operator's own CLI login; the deployed service uses none of it.
 **The model never touches the arithmetic.** Cost figures come from
 `packages/anomaly` and are passed to the agents as prepared evidence. An
 agent can restate an attribution and rank candidates; it cannot compute, inflate, or
-invent one. This is the difference between a tool finance can act on and a
+invent one. That covers its prose too: `record_finding` rejects a root cause or
+recommendation that names an amount of money no measured figure rounds to, and the
+publish gate checks again. This is the difference between a tool finance can act on and a
 plausible-sounding guess.
 
 **A finding must survive validation to be published.**

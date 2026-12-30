@@ -18,9 +18,9 @@ from cloudcause_contracts import (
     Provider,
     ProviderDataBundle,
     Recommendation,
+    scrub,
+    scrub_tags,
 )
-
-from .sanitize import scrub, scrub_tags
 
 
 class EvidenceFactory:

@@ -13,11 +13,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from cloudcause_contracts import AnomalyCandidate, Evidence, Finding, MetricSeries, Risk, RuleType
+from cloudcause_contracts import (
+    AnomalyCandidate,
+    Evidence,
+    Finding,
+    MetricSeries,
+    Risk,
+    RuleType,
+    monthly_impact,
+)
 
 from .context import InvestigationContext
 
-DAYS_PER_MONTH = 30.4
 MAX_METRIC_EVIDENCE = 3
 MAX_AUDIT_EVIDENCE = 3
 MAX_RECOMMENDATION_EVIDENCE = 2
@@ -406,7 +413,6 @@ def build_finding(
         uncertain = True
         warnings.append("Provider data for the end of the period is incomplete.")
 
-    daily_delta = candidate.absolute_change / max(ctx.current_period.days, 1)
     return Finding(
         finding_id=f"{ctx.provider.upper()}-F{index:02d}",
         provider=ctx.provider,
@@ -417,7 +423,7 @@ def build_finding(
         evidence=evidence,
         confidence=round(min(max(confidence, 0.0), 1.0), 3),
         actual_cost_increase=round(candidate.absolute_change, 2),
-        estimated_monthly_impact=round(daily_delta * DAYS_PER_MONTH, 2),
+        estimated_monthly_impact=monthly_impact(candidate.absolute_change, ctx.current_period.days),
         recommendation=recommendation or _format(spec.recommendation, candidate, ctx),
         risk=spec.risk,
         requires_human_approval=True,

@@ -184,3 +184,84 @@ async def test_recalculation_comes_from_the_deterministic_layer(toolset: NativeT
     assert payload["absolute_change"] == pytest.approx(126.0)
     assert payload["estimated_monthly_impact"] == pytest.approx(126.0 / 7 * 30.4, rel=1e-3)
     assert toolset.recalculate_attribution("nope")["error"]
+
+
+async def test_evidence_about_another_candidate_cannot_be_cited(toolset: NativeToolset) -> None:
+    first, second = toolset.get_anomaly_candidates()[:2]
+    foreign = toolset.get_candidate_evidence(second["candidate_id"])
+    result = toolset.record_finding(
+        candidate_id=first["candidate_id"],
+        category="nat_gateway_misroute",
+        suspected_root_cause="A route change sent S3 traffic through the NAT Gateway.",
+        recommendation="Restore the S3 gateway endpoint after human review.",
+        evidence_ids=[item["evidence_id"] for item in foreign],
+    )
+    assert result["accepted"] is False
+    assert "unknown evidence ids" in result["error"]
+    assert toolset.findings == []
+
+
+async def test_citing_one_id_many_times_is_one_piece_of_evidence(toolset: NativeToolset) -> None:
+    """Confidence counts items per evidence kind, so repeats would inflate it."""
+
+    candidate = toolset.get_anomaly_candidates()[0]["candidate_id"]
+    audit = next(
+        item["evidence_id"]
+        for item in toolset.get_candidate_evidence(candidate)
+        if item["source_type"] == "audit"
+    )
+    result = toolset.record_finding(
+        candidate, "nat_gateway_misroute", "A route change.", "Review it.", [audit] * 5
+    )
+    assert result["accepted"] is True
+    assert result["cited_evidence"] == [audit]
+
+
+@pytest.mark.parametrize(
+    ("root_cause", "recommendation", "category"),
+    [
+        ("The misroute cost 9,999.00 USD this week.", "Review it.", "nat_gateway_misroute"),
+        ("A route change.", "Fixing it saves $50k a month.", "nat_gateway_misroute"),
+        ("A route change.", "Fixing it saves thousands of dollars.", "nat_gateway_misroute"),
+        ("A route change.", "Review it.", "lost_9999_usd"),
+    ],
+)
+async def test_a_money_amount_the_model_made_up_is_rejected(
+    toolset: NativeToolset, root_cause: str, recommendation: str, category: str
+) -> None:
+    candidate = toolset.get_anomaly_candidates()[0]
+    evidence = toolset.get_candidate_evidence(candidate["candidate_id"])
+    result = toolset.record_finding(
+        candidate["candidate_id"], category, root_cause, recommendation, [evidence[0]["evidence_id"]]
+    )
+    assert result["accepted"] is False
+    assert "do not match any measured figure" in result["error"]
+    assert toolset.findings == []
+
+
+async def test_a_measured_amount_may_be_repeated(toolset: NativeToolset) -> None:
+    candidate = toolset.get_anomaly_candidates()[0]
+    evidence = toolset.get_candidate_evidence(candidate["candidate_id"])
+    result = toolset.record_finding(
+        candidate["candidate_id"],
+        "nat_gateway_misroute",
+        "A route change added 126.00 USD of NAT Gateway processing.",
+        "Restore the S3 gateway endpoint after human review.",
+        [evidence[0]["evidence_id"]],
+    )
+    assert result["accepted"] is True
+
+
+async def test_finding_ids_stay_unique_across_a_retry(toolset: NativeToolset) -> None:
+    """A rebuilt toolset starts empty, and must not reuse the first attempt's id."""
+
+    first, second = (item["candidate_id"] for item in toolset.get_anomaly_candidates()[:2])
+
+    def record(tools: NativeToolset, candidate_id: str) -> str:
+        cited = [tools.get_candidate_evidence(candidate_id)[0]["evidence_id"]]
+        return tools.record_finding(
+            candidate_id, "idle_compute", "Mechanism.", "Review it.", cited
+        )["finding_id"]
+
+    retry = NativeToolset(toolset.ctx, toolset.playbooks)
+    assert record(toolset, first) != record(retry, second)

@@ -201,3 +201,80 @@ def test_ranking_puts_uncertain_findings_last() -> None:
         ]
     )
     assert [f.finding_id for f in ranked] == ["C", "A", "B"]
+
+
+def test_a_close_but_wrong_figure_is_still_replaced_by_the_measured_one() -> None:
+    """The tolerance decides whether to complain, never whose number is printed."""
+
+    result = validate_findings(
+        [finding(actual_cost_increase=100.9, estimated_monthly_impact=9000.0)],
+        known_resource_ids={"aws": {"nat-1"}},
+        comparison=comparison(100.0),
+    )
+    published = result.findings[0]
+    assert published.actual_cost_increase == 100.0
+    assert published.estimated_monthly_impact == pytest.approx(100.0 / 7 * 30.4, abs=0.01)
+    assert "cost_attribution_mismatch" not in {issue.code for issue in result.issues}
+
+
+@pytest.mark.parametrize("candidate_id", [None, "aws-cand-99"])
+def test_a_cost_no_candidate_backs_is_not_published(candidate_id: str | None) -> None:
+    result = validate_findings(
+        [finding(candidate_id=candidate_id, actual_cost_increase=5000.0)],
+        known_resource_ids={"aws": {"nat-1"}},
+        comparison=comparison(),
+    )
+    assert result.findings == []
+    assert "unknown_candidate" in {issue.code for issue in result.issues}
+
+
+def test_one_candidates_cost_is_counted_once() -> None:
+    result = validate_findings(
+        [finding(), finding(finding_id="AWS-F02")],
+        known_resource_ids={"aws": {"nat-1"}},
+        comparison=comparison(),
+    )
+    assert [item.finding_id for item in result.findings] == ["AWS-F01"]
+    assert "duplicate_cost_attribution" in {issue.code for issue in result.issues}
+
+
+def test_repeating_one_evidence_id_does_not_look_like_corroboration() -> None:
+    result = validate_findings(
+        [finding(evidence=[evidence("metric")] * 3, confidence=0.9)],
+        known_resource_ids={"aws": {"nat-1"}},
+        comparison=comparison(),
+    )
+    published = result.findings[0]
+    assert len(published.evidence) == 1
+    assert published.confidence <= 0.7
+
+
+def test_agent_prose_quoting_an_unmeasured_amount_is_withheld() -> None:
+    result = validate_findings(
+        [
+            finding(
+                agent_mode="live",
+                suspected_root_cause="The NAT Gateway misroute cost $9,999 this week.",
+                recommendation="Restoring the endpoint saves 40,000 USD a month.",
+            )
+        ],
+        known_resource_ids={"aws": {"nat-1"}},
+        comparison=comparison(),
+    )
+    published = result.findings[0]
+    text = f"{published.suspected_root_cause} {published.recommendation}"
+    assert "9,999" not in text and "40,000" not in text
+    assert published.is_uncertain is True
+    assert published.actual_cost_increase == 100.0
+    assert "unsupported_figure_in_text" in {issue.code for issue in result.issues}
+
+
+def test_agent_prose_may_repeat_the_measured_amount() -> None:
+    text = "A route change added $100.00 of NAT Gateway processing."
+    result = validate_findings(
+        [finding(agent_mode="live", suspected_root_cause=text)],
+        known_resource_ids={"aws": {"nat-1"}},
+        comparison=comparison(),
+    )
+    assert result.findings[0].suspected_root_cause == text
+    assert result.unsupported_claim_count == 0
