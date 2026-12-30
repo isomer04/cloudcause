@@ -120,7 +120,7 @@ function ProviderShape({ comparison }: { comparison: ProviderComparison }) {
           value={money(comparison.current_cost, comparison.currency)}
         />
         <Row
-          label="Baseline, length-adjusted"
+          label="Adjusted baseline"
           value={money(comparison.expected_baseline_cost, comparison.currency)}
           note={percent(comparison.percent_change)}
         />

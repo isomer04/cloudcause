@@ -19,6 +19,9 @@ import type {
   ScenarioSummary,
 } from "@/lib/types";
 
+/** How long to wait before following a run again after its stream was cut. */
+const RESUBSCRIBE_DELAY_MS = 2000;
+
 const FALLBACK_REQUEST: InvestigationRequest = {
   providers: ["aws", "azure", "gcp"],
   start_date: "2026-07-13",
@@ -66,6 +69,7 @@ export function Console({
   const [retryAfterAt, setRetryAfterAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const sourceRef = useRef<EventSource | null>(null);
+  const resubscribeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const busy = status === "queued" || status === "running";
 
@@ -84,19 +88,23 @@ export function Console({
     if (retryAfterAt !== null && retryCooldownSeconds === 0) setRetryAfterAt(null);
   }, [retryAfterAt, retryCooldownSeconds]);
 
-  const resetInvestigation = useCallback(() => {
+  const stopFollowing = useCallback(() => {
+    if (resubscribeTimer.current !== null) clearTimeout(resubscribeTimer.current);
+    resubscribeTimer.current = null;
     sourceRef.current?.close();
     sourceRef.current = null;
+  }, []);
+
+  const resetInvestigation = useCallback(() => {
+    stopFollowing();
     setInvestigationId(null);
     setStatus(null);
     setEvents([]);
     setReport(null);
     setError(null);
-  }, []);
+  }, [stopFollowing]);
 
-  useEffect(() => {
-    return () => sourceRef.current?.close();
-  }, []);
+  useEffect(() => stopFollowing, [stopFollowing]);
 
   // "Investigate" in the rail is the way back to a blank brief from either page.
   // On /investigations/[id] it is an ordinary route change; here it has to clear
@@ -162,8 +170,11 @@ export function Console({
     );
   }, [scenarios]);
 
-  /** Reconcile with the gateway once the stream ends, for any reason. */
-  const settle = useCallback(async (id: string) => {
+  /**
+   * Reconcile with the gateway once the stream ends, for any reason. Returns whether
+   * the run is still going, which a cut connection leaves open.
+   */
+  const settle = useCallback(async (id: string): Promise<boolean> => {
     try {
       const [trail, state] = await Promise.all([
         client.progress(id).catch(() => [] as ProgressEvent[]),
@@ -177,15 +188,17 @@ export function Console({
       } else if (state.status === "completed") {
         setReport(await client.report(id));
       }
+      return state.status === "queued" || state.status === "running";
     } catch (settleError) {
       setStatus("failed");
       setError((settleError as Error).message);
+      return false;
     }
   }, []);
 
   const subscribe = useCallback(
     (id: string) => {
-      sourceRef.current?.close();
+      stopFollowing();
       const source = new EventSource(client.eventsUrl(id));
       sourceRef.current = source;
 
@@ -203,17 +216,23 @@ export function Console({
         }
       };
 
-      source.addEventListener("close", () => {
+      /**
+       * A host that limits request time cuts the stream in the middle of a long
+       * run. Follow it again while the gateway says it is still running, or the
+       * page would show "Running" forever over a finished report.
+       */
+      const finish = async () => {
         source.close();
-        void settle(id);
-      });
-
-      source.onerror = () => {
-        source.close();
-        void settle(id);
+        const stillRunning = await settle(id);
+        // A new run or a reset replaced this stream while settle() was waiting.
+        if (!stillRunning || sourceRef.current !== source) return;
+        resubscribeTimer.current = setTimeout(() => subscribe(id), RESUBSCRIBE_DELAY_MS);
       };
+
+      source.addEventListener("close", () => void finish());
+      source.onerror = () => void finish();
     },
-    [settle],
+    [settle, stopFollowing],
   );
 
   const start = useCallback(async () => {
