@@ -32,6 +32,12 @@ class MissingCostSourceError(IngestError):
     code = "no_cost_source"
 
 
+class SingleDayExportError(IngestError):
+    """One day of cost has nothing to be compared with."""
+
+    code = "single_day_export"
+
+
 def _provenance(
     provider: Provider, kind: DatasetSourceKind, parsed: ParsedSource, received_at
 ) -> Provenance:
@@ -146,5 +152,11 @@ def seal_dataset(store: DatasetStore, dataset_id: str) -> Dataset:
             raise MissingCostSourceError(
                 "a dataset needs at least one accepted cost export before it can be sealed: "
                 "without cost rows there is no period comparison to make."
+            )
+        period = dataset.period()
+        if period is not None and period.days < 2:
+            raise SingleDayExportError(
+                f"the cost data covers one day only ({period.start.isoformat()}). An increase is "
+                "measured against earlier days, so upload an export that covers at least two."
             )
         return store.seal(dataset_id)

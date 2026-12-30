@@ -275,3 +275,29 @@ def test_fixtures_mode_is_never_blocked_by_the_listener_guard() -> None:
         response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["data_mode"] == "fixtures"
+
+
+@pytest.mark.parametrize(
+    ("dates", "reason"),
+    [
+        (("2026-07-13", "2026-07-19", "2026-07-13", "2026-07-19"), "overlap"),
+        (("2026-07-13", "2026-07-19", "2026-07-06", "2026-07-13"), "overlap"),
+        (("2026-07-19", "2026-07-13", "2026-07-06", "2026-07-12"), "before it starts"),
+        (("2026-07-13", "9999-12-31", "2026-07-06", "2026-07-12"), "more than 3,660 days"),
+        (("2026-07-13", "2026-07-19", "0001-01-01", "2026-07-12"), "more than 3,660 days"),
+    ],
+)
+def test_periods_that_cannot_be_compared_are_refused(dates: tuple[str, ...], reason: str) -> None:
+    """An overlap reads as new spend, and an open-ended range is one report row per day."""
+
+    names = ("start_date", "end_date", "comparison_start_date", "comparison_end_date")
+    with TestClient(app) as client:
+        before = len(client.get(f"{API_PREFIX}/investigations").json())
+        response = client.post(
+            f"{API_PREFIX}/investigations?wait=true",
+            json={"providers": ["aws"], **dict(zip(names, dates, strict=True))},
+        )
+        after = len(client.get(f"{API_PREFIX}/investigations").json())
+    assert response.status_code == 422
+    assert reason in response.json()["detail"]
+    assert after == before, "a refused request leaves no history entry"

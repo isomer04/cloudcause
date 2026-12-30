@@ -229,21 +229,20 @@ def suggested_request(summary: DatasetSummary) -> InvestigationRequest | None:
     Split in half: the later half is the period under investigation, the earlier
     half its baseline. Computed here rather than in the browser so no UI has to
     derive a date, and returned with the summary so the demo dates are never
-    silently applied to somebody's own export.
+    silently applied to somebody's own export. One day of data cannot be split, so
+    it suggests nothing; sealing refuses it with the reason.
     """
 
     if summary.period_start is None or summary.period_end is None:
         return None
     span = (summary.period_end - summary.period_start).days + 1
     if span < 2:
-        current_start = baseline_start = summary.period_start
-        current_end = baseline_end = summary.period_end
-    else:
-        half = span // 2
-        baseline_start = summary.period_start
-        baseline_end = summary.period_start + timedelta(days=half - 1)
-        current_start = baseline_end + timedelta(days=1)
-        current_end = summary.period_end
+        return None
+    half = span // 2
+    baseline_start = summary.period_start
+    baseline_end = summary.period_start + timedelta(days=half - 1)
+    current_start = baseline_end + timedelta(days=1)
+    current_end = summary.period_end
     return InvestigationRequest(
         providers=list(summary.providers) or ["aws"],
         start_date=current_start,

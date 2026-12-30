@@ -43,6 +43,7 @@ from .datasets import (
 from .figures import DAYS_PER_MONTH, measured_figures, monthly_impact, unsupported_money
 from .gateway import GatewayHealth, InvestigationCreated, ScenarioSummary
 from .investigation import (
+    MAX_PERIOD_DAYS,
     ErrorResponse,
     Evidence,
     Finding,
@@ -137,6 +138,7 @@ __all__ = [
     "InvestigationState",
     "InvestigationStatus",
     "KnowledgeProvenance",
+    "MAX_PERIOD_DAYS",
     "MetricPoint",
     "MetricSeries",
     "PROVIDERS",

@@ -43,6 +43,10 @@ class ProviderDataUnavailableError(RuntimeError):
     """No selected provider could supply cost data, so there is nothing to compare."""
 
 
+class InvalidPeriodError(ValueError):
+    """The two requested periods cannot be compared."""
+
+
 class Emitter(Protocol):
     def __call__(self, stage: str, message: str = "", *, provider: Provider | None = None, **data: Any) -> Any: ...
 
@@ -171,6 +175,9 @@ class Orchestrator:
     ) -> InvestigationReport:
         emit = emit or _noop
         investigation_id = investigation_id or f"inv-{uuid.uuid4().hex[:12]}"
+        problem = request.period_problem()
+        if problem:
+            raise InvalidPeriodError(problem)
 
         emit("normalize", "Loading and normalizing provider cost data", status="started")
         records, sources, known_ids, unavailable = await self._load_costs(request, emit)

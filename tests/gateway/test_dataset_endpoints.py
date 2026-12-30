@@ -6,8 +6,9 @@ read, delete. There is no multipart anywhere, and no filename is ever accepted.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from cloudcause_api import API_PREFIX, app, main
@@ -486,3 +487,19 @@ def test_no_public_read_reveals_a_dataset_id() -> None:
         assert client.get(f"{DATASETS}/{label}").status_code == 404
         assert client.delete(f"{DATASETS}/{label}").status_code == 404
         assert client.get(f"{DATASETS}/{dataset_id}").status_code == 200
+
+
+def test_a_single_day_export_is_refused_at_seal_not_reported_as_new_spend() -> None:
+    day = (date(2026, 7, 13), date(2026, 7, 13))
+    rows = [
+        row
+        for row in json.loads(aws_cur_json(baseline=day, current=day))["rows"]
+        if row["line_item_usage_start_date"].startswith("2026-07-13")
+    ]
+    with TestClient(app) as client:
+        dataset_id = create(client)
+        assert put(client, dataset_id, "aws", "cost", json.dumps({"rows": rows}).encode()).status_code == 200
+        assert client.get(f"{DATASETS}/{dataset_id}").json()["suggested_request"] is None
+        response = client.post(f"{DATASETS}/{dataset_id}/seal")
+    assert response.status_code == 422
+    assert "one day only" in response.json()["detail"]

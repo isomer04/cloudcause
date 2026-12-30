@@ -389,6 +389,10 @@ async def create_investigation(
     wait: bool = Query(False, description="Run synchronously and return the finished report"),
 ) -> InvestigationCreated:
     request = resolve_agent_mode(request, settings.agent_mode)
+    problem = request.period_problem()
+    if problem:
+        # Before admission: a request that cannot run must not spend live quota.
+        raise HTTPException(status_code=422, detail=problem)
     if request.live_agents_requested:
         # Admission control only bounds *live* investigations; stub runs make
         # no paid model calls and are never rate-limited or counted here.
