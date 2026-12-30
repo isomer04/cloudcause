@@ -35,7 +35,9 @@ class InvestigationJob:
         self.events: list[ProgressEvent] = []
         self.listeners: list[JobListener] = []
         self.is_restored = False
-        self._queue: asyncio.Queue[ProgressEvent | None] = asyncio.Queue()
+        # One queue per open stream. A single shared queue hands each event to
+        # whichever reader asks first, so two tabs would each see half a run.
+        self._subscribers: set[asyncio.Queue[ProgressEvent | None]] = set()
         self._sequence = 0
 
     @classmethod
@@ -43,7 +45,7 @@ class InvestigationJob:
         """Rebuild a finished job from storage so history reads like a live one.
 
         Nothing more will arrive, so the stream replays the stored events and
-        closes instead of waiting on a queue no producer owns.
+        closes instead of waiting for a producer that is gone.
         """
 
         job = cls(state.investigation_id, state.request)
@@ -51,7 +53,6 @@ class InvestigationJob:
         job.events = list(events)
         job.is_restored = True
         job._sequence = max((event.sequence for event in events), default=0)
-        job._queue.put_nowait(None)
         return job
 
     @property
@@ -85,7 +86,7 @@ class InvestigationJob:
         self.state.stage = stage
         self.state.message = message
         self.state.updated_at = utcnow()
-        self._queue.put_nowait(event)
+        self._publish(event)
         self.notify(event)
         return event
 
@@ -103,20 +104,32 @@ class InvestigationJob:
         self.state.status = "failed" if error else "completed"
         self.state.error = error
         self.state.updated_at = utcnow()
-        self._queue.put_nowait(None)
+        self._publish(None)
         self.notify()
 
+    def _publish(self, event: ProgressEvent | None) -> None:
+        """Hand one event, or the ``None`` that ends the stream, to every reader."""
+
+        for queue in self._subscribers:
+            queue.put_nowait(event)
+
     async def stream(self, replay: bool = True) -> AsyncIterator[ProgressEvent]:
-        if replay:
-            for event in list(self.events):
+        queue: asyncio.Queue[ProgressEvent | None] = asyncio.Queue()
+        # Subscribing and copying the backlog happen with no await between them,
+        # so an event is in exactly one of the two: never missed, never repeated.
+        self._subscribers.add(queue)
+        backlog = list(self.events) if replay else []
+        finished = self.is_restored or self.state.status in ("completed", "failed")
+        try:
+            for event in backlog:
                 yield event
-        if self.state.status in ("completed", "failed"):
-            return
-        while True:
-            event = await self._queue.get()
-            if event is None:
-                return
-            yield event
+            while not finished:
+                event = await queue.get()
+                if event is None:
+                    return
+                yield event
+        finally:
+            self._subscribers.discard(queue)
 
 
 class JobStore:
