@@ -10,12 +10,19 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Iterator
+from datetime import date
 
 import pytest
 from cloudcause_api import API_PREFIX, app, datasets, main
-from cloudcause_contracts import InvestigationReport, Settings
+from cloudcause_contracts import (
+    InvestigationReport,
+    InvestigationRequest,
+    InvestigationState,
+    Settings,
+)
 from cloudcause_datasets import SqlDatasetStore
-from cloudcause_worker_core import SqlJobStore
+from cloudcause_orchestrator import Orchestrator
+from cloudcause_worker_core import SqlJobStore, redact_state
 from fastapi.testclient import TestClient
 
 PAYLOAD = {
@@ -124,6 +131,35 @@ def test_stored_reports_do_not_keep_raw_account_identifiers(durable_gateway: str
     for account_id in state["request"]["account_ids"] + report["request"]["account_ids"]:
         assert account_id.startswith("acct-")
         assert account_id != "123456789012"
+
+
+async def test_the_accounts_a_report_measured_are_hashed_too(settings: Settings) -> None:
+    """A request with no account filter still produces a report that names accounts."""
+
+    request = InvestigationRequest(
+        providers=["aws", "azure", "gcp"],
+        start_date=date(2026, 7, 13),
+        end_date=date(2026, 7, 19),
+        comparison_start_date=date(2026, 7, 6),
+        comparison_end_date=date(2026, 7, 12),
+    )
+    report = await Orchestrator(settings).run(request)
+    raw = {item.billing_account_id for item in report.comparison.all_candidates()}
+    assert raw and None not in raw
+
+    state = InvestigationState(
+        investigation_id="inv-hash-0001",
+        status="completed",
+        question=request.question,
+        request=request,
+        report=report,
+    )
+    stored = redact_state(state, "pepper")
+    kept = {item.billing_account_id for item in stored.report.comparison.all_candidates()}
+    assert kept.isdisjoint(raw)
+    assert all(value.startswith("acct-") for value in kept)
+    assert len(kept) == len(raw), "two accounts still read as two"
+    assert {item.billing_account_id for item in report.comparison.all_candidates()} == raw
 
 
 async def test_sql_persistence_leaves_the_gateway_event_loop(
