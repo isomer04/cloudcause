@@ -9,6 +9,7 @@ The frontend calls exactly these endpoints, so a UI swap is not a rewrite.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -447,11 +448,15 @@ async def _dispatch_live_job(
 async def claim_investigation(investigation_id: str, background: BackgroundTasks) -> dict[str, str]:
     """Private Cloud Tasks delivery target. Claims a queued job at most once.
 
-    Not part of the public API contract; only reachable inside the deployment
-    (or in tests). A duplicate Cloud Tasks delivery for an already-claimed
-    investigation is a no-op rather than a second execution.
+    Exists only while ``cloud_tasks`` dispatch is configured. In the default
+    ``background`` mode nothing delivers claims, but this app is also the public
+    gateway, so an open route would let anyone start a second paid execution of a
+    live investigation that is still waiting for capacity. A duplicate Cloud Tasks
+    delivery for an already-claimed investigation is a no-op.
     """
 
+    if tasks_dispatcher is None:
+        raise HTTPException(status_code=404, detail="Not Found")
     job = await _get_job(investigation_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"unknown investigation {investigation_id}")
@@ -462,9 +467,38 @@ async def claim_investigation(investigation_id: str, background: BackgroundTasks
     return {"investigation_id": investigation_id, "status": "queued", "claimed": "true"}
 
 
+def _hide_dataset_id(request: InvestigationRequest) -> InvestigationRequest:
+    """Swap a dataset id for a stable label that cannot be used to reach the data.
+
+    Dataset ids are unguessable because the id is the only thing between two users'
+    uploads: holding one is enough to read, re-run, or delete the dataset. The
+    investigation list is public to everyone who can reach the gateway, so the id
+    must not be in it. The label still lets a client group runs over one dataset,
+    and the caller who started the run already has the real id.
+    """
+
+    if not request.dataset_id:
+        return request
+    digest = hashlib.sha256(request.dataset_id.encode()).hexdigest()
+    return request.model_copy(update={"dataset_id": f"upload-{digest[:12]}"})
+
+
+def _public_report(report: InvestigationReport) -> InvestigationReport:
+    return report.model_copy(update={"request": _hide_dataset_id(report.request)})
+
+
+def _public_state(state: InvestigationState) -> InvestigationState:
+    return state.model_copy(
+        update={
+            "request": _hide_dataset_id(state.request),
+            "report": _public_report(state.report) if state.report else None,
+        }
+    )
+
+
 @app.get(f"{API_PREFIX}/investigations", response_model=list[InvestigationState])
 async def list_investigations() -> list[InvestigationState]:
-    return await _job_store_call(jobs.list)
+    return [_public_state(state) for state in await _job_store_call(jobs.list)]
 
 
 async def _job_store_call(operation, *args):  # type: ignore[no-untyped-def]
@@ -496,7 +530,7 @@ async def _job_or_404(investigation_id: str):  # type: ignore[no-untyped-def]
 
 @app.get(f"{API_PREFIX}/investigations/{{investigation_id}}", response_model=InvestigationState)
 async def get_investigation(investigation_id: str) -> InvestigationState:
-    return (await _job_or_404(investigation_id)).state
+    return _public_state((await _job_or_404(investigation_id)).state)
 
 
 @app.get(f"{API_PREFIX}/investigations/{{investigation_id}}/events")
@@ -529,7 +563,7 @@ async def get_report(investigation_id: str) -> InvestigationReport:
             status_code=409,
             detail=f"investigation {investigation_id} is {job.state.status}; no report yet",
         )
-    return job.state.report
+    return _public_report(job.state.report)
 
 
 @app.get(
@@ -560,7 +594,7 @@ async def _wait_for(investigation_id: str, timeout: float) -> InvestigationState
         if asyncio.get_running_loop().time() > deadline:
             break
         await asyncio.sleep(0.05)
-    return job.state
+    return _public_state(job.state)
 
 
 @app.get(f"{API_PREFIX}/investigations/{{investigation_id}}/wait", response_model=InvestigationState)

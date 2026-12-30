@@ -86,8 +86,10 @@ def _upload_provider(
     try:
         dataset = store.get_for_investigation(dataset_id)
         if not dataset.sources_for(provider):
+            # No id in the message: it is published as a report warning, and the
+            # id alone is enough to read or delete the dataset.
             raise DatasetProviderMissingError(
-                f"dataset {dataset_id} carries no {provider} data; it holds "
+                f"the uploaded dataset carries no {provider} data; it holds "
                 f"{', '.join(dataset.providers()) or 'nothing'}"
             )
         return UploadDataProvider(provider, dataset)

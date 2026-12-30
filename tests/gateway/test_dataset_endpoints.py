@@ -330,7 +330,7 @@ def test_an_investigation_can_run_from_a_sealed_dataset() -> None:
         ).json()
 
     assert report["data_origin"] == "upload"
-    assert report["request"]["dataset_id"] == dataset_id
+    assert report["request"]["dataset_id"].startswith("upload-"), "the report says it had a dataset"
     assert all(source["origin"] == "upload" for source in report["sources"])
 
 
@@ -415,7 +415,7 @@ def test_re_running_a_stored_investigation_whose_dataset_is_gone_explains_itself
         stored = client.get(
             f"{API_PREFIX}/investigations/{first.json()['investigation_id']}"
         ).json()
-        assert stored["request"]["dataset_id"] == dataset_id
+        assert stored["request"]["dataset_id"], "history remembers that a dataset was used"
 
         client.delete(f"{DATASETS}/{dataset_id}")
         again = client.post(f"{API_PREFIX}/investigations", json=payload)
@@ -449,3 +449,40 @@ def test_the_demo_and_scenario_paths_are_unchanged_by_any_of_this() -> None:
     assert report["data_origin"] == "fixture"
     assert report["findings"]
     assert all(source["origin"] == "fixture" for source in report["sources"])
+
+
+def test_no_public_read_reveals_a_dataset_id() -> None:
+    """The id is the only thing between two users' uploads, so history must not list it."""
+
+    with TestClient(app) as client:
+        dataset_id = seal_aws_cost(client)
+        payload = {
+            "providers": ["aws", "gcp"],
+            "start_date": "2026-07-13",
+            "end_date": "2026-07-19",
+            "comparison_start_date": "2026-07-06",
+            "comparison_end_date": "2026-07-12",
+            "dataset_id": dataset_id,
+        }
+        created = client.post(f"{API_PREFIX}/investigations?wait=true", json=payload).json()
+        assert created["state"]["request"]["dataset_id"] == dataset_id, "the caller already has it"
+        base = f"{API_PREFIX}/investigations"
+        one = f"{base}/{created['investigation_id']}"
+
+        for url in (
+            base,
+            one,
+            f"{one}/wait",
+            f"{one}/report",
+            f"{one}/report.md",
+            f"{one}/progress",
+            f"{one}/events",
+        ):
+            response = client.get(url)
+            assert response.status_code == 200, url
+            assert dataset_id not in response.text, url
+
+        label = client.get(one).json()["request"]["dataset_id"]
+        assert client.get(f"{DATASETS}/{label}").status_code == 404
+        assert client.delete(f"{DATASETS}/{label}").status_code == 404
+        assert client.get(f"{DATASETS}/{dataset_id}").status_code == 200
