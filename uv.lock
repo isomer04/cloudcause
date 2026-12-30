@@ -718,6 +718,7 @@ dependencies = [
     { name = "cloudcause-billing-knowledge" },
     { name = "cloudcause-contracts" },
     { name = "cloudcause-datasets" },
+    { name = "cloudcause-focus-normalizer" },
     { name = "cloudcause-providers" },
     { name = "mcp" },
 ]
@@ -728,6 +729,7 @@ requires-dist = [
     { name = "cloudcause-billing-knowledge", editable = "packages/knowledge" },
     { name = "cloudcause-contracts", editable = "packages/contracts" },
     { name = "cloudcause-datasets", editable = "packages/datasets" },
+    { name = "cloudcause-focus-normalizer", editable = "packages/focus" },
     { name = "cloudcause-providers", editable = "packages/providers" },
     { name = "mcp", specifier = ">=1.2" },
 ]

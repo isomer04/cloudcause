@@ -89,7 +89,13 @@ from .report import (
     ValidationIssue,
     ValidationSeverity,
 )
-from .sanitize import looks_like_injection, render_untrusted_literal, scrub, scrub_tags
+from .sanitize import (
+    looks_like_injection,
+    render_untrusted_literal,
+    scrub,
+    scrub_payload,
+    scrub_tags,
+)
 from .settings import (
     AgentMode,
     DataMode,
@@ -188,6 +194,7 @@ __all__ = [
     "report_to_markdown",
     "resolve_agent_mode",
     "scrub",
+    "scrub_payload",
     "scrub_tags",
     "unsupported_money",
     "utcnow",

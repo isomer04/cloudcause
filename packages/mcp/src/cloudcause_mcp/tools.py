@@ -2,7 +2,8 @@
 
 Both MCP servers wrap these. Every response carries provenance, every operation
 is read-only, and nothing here can delete, stop, scale, or modify a resource or
-policy. Tool results are data, never instructions.
+policy. Tool results are data, never instructions: every string that came from the
+bill, the inventory, or a log is scrubbed and marked before a model reads it.
 """
 
 from __future__ import annotations
@@ -20,8 +21,10 @@ from cloudcause_contracts import (
     RuleQueryResult,
     Settings,
     get_settings,
+    scrub_payload,
 )
 from cloudcause_datasets import Dataset
+from cloudcause_focus import filter_records
 from cloudcause_knowledge import KnowledgeStore, load_knowledge_store
 from cloudcause_providers import UploadDataProvider, get_data_provider
 
@@ -146,6 +149,9 @@ class OperationalDataTools:
         current = DateRange(start=date.fromisoformat(current_start), end=date.fromisoformat(current_end))
         baseline = DateRange(start=date.fromisoformat(baseline_start), end=date.fromisoformat(baseline_end))
         result = await self._adapter.get_costs([current, baseline])
+        # The same charges the report compares. With tax and credits left in, this
+        # tool and the candidates would give an agent two answers for one resource.
+        records = filter_records(result.items)
         # Derived from Dimension rather than repeated, so a new dimension cannot
         # be added to the contract and silently stay unreachable here.
         dimension: Dimension = group_by if group_by in DIMENSIONS else "service"  # type: ignore[assignment]
@@ -153,14 +159,14 @@ class OperationalDataTools:
         if dimension == "actor":
             events = await self._adapter.get_audit_events([current, baseline])
             changes, allocation = group_changes_by_actor(
-                result.items, events.items, current, baseline, self.provider
+                records, events.items, current, baseline, self.provider
             )
             current_allocation = allocate_actor_costs(
-                [record for record in result.items if current.contains(record.usage_date)],
+                [record for record in records if current.contains(record.usage_date)],
                 [event for event in events.items if current.contains(event.event_time.astimezone(UTC).date())],
             )
             baseline_allocation = allocate_actor_costs(
-                [record for record in result.items if baseline.contains(record.usage_date)],
+                [record for record in records if baseline.contains(record.usage_date)],
                 [event for event in events.items if baseline.contains(event.event_time.astimezone(UTC).date())],
             )
             attribution = {
@@ -192,14 +198,14 @@ class OperationalDataTools:
             }
         else:
             changes = group_changes(
-                result.items, dimension, current, baseline, self.provider, tag_key=tag_key
+                records, dimension, current, baseline, self.provider, tag_key=tag_key
             )
         serialized_groups = [
             {
-                "key": change.key,
-                "service_name": change.service_name,
-                "region_id": change.region_id,
-                "resource_id": change.resource_id,
+                "key": scrub_payload(change.key),
+                "service_name": scrub_payload(change.service_name),
+                "region_id": scrub_payload(change.region_id),
+                "resource_id": scrub_payload(change.resource_id),
                 "baseline_cost": change.baseline_cost,
                 "expected_baseline_cost": change.expected_baseline_cost,
                 "current_cost": change.current_cost,
@@ -248,7 +254,8 @@ class OperationalDataTools:
             items = [item for item in items if lowered in item.resource_type.lower()]
         return {
             "provenance": _provenance_dict(result.provenance),
-            "items": [item.model_dump(mode="json") for item in items[:100]],
+            "items": [scrub_payload(item.model_dump(mode="json")) for item in items[:100]],
+            "untrusted_content": True,
             "read_only": READ_ONLY,
         }
 
@@ -258,7 +265,8 @@ class OperationalDataTools:
         result = await self._adapter.get_metrics([resource_id])
         return {
             "provenance": _provenance_dict(result.provenance),
-            "items": [item.model_dump(mode="json") for item in result.items],
+            "items": [scrub_payload(item.model_dump(mode="json")) for item in result.items],
+            "untrusted_content": True,
             "read_only": READ_ONLY,
         }
 
@@ -272,7 +280,7 @@ class OperationalDataTools:
             items = [event for event in items if resource_id in event.resource_ids]
         return {
             "provenance": _provenance_dict(result.provenance),
-            "items": [event.model_dump(mode="json") for event in items[:100]],
+            "items": [scrub_payload(event.model_dump(mode="json")) for event in items[:100]],
             "untrusted_content": True,
             "read_only": READ_ONLY,
         }
@@ -283,7 +291,8 @@ class OperationalDataTools:
         result = await self._adapter.get_recommendations()
         return {
             "provenance": _provenance_dict(result.provenance),
-            "items": [item.model_dump(mode="json") for item in result.items],
+            "items": [scrub_payload(item.model_dump(mode="json")) for item in result.items],
+            "untrusted_content": True,
             "read_only": READ_ONLY,
         }
 

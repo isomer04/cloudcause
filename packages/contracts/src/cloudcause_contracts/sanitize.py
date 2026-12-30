@@ -11,8 +11,12 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from typing import Any
 
 MAX_LENGTH = 400
+#: Names and ids are looked up again by exact value, so they are cut only when no
+#: real provider id could be that long.
+MAX_IDENTIFIER_LENGTH = 2048
 
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pattern, re.IGNORECASE)
@@ -80,3 +84,19 @@ def scrub_tags(tags: dict[str, str], limit: int = 6) -> tuple[str, bool]:
         suspicious = suspicious or key_flag or value_flag
         parts.append(f"{safe_key}={safe_value}")
     return ", ".join(parts), suspicious
+
+
+def scrub_payload(value: Any) -> Any:
+    """Scrub every string in a JSON-shaped tool result, keys included.
+
+    Ordinary names pass through unchanged. Text shaped like an instruction arrives
+    at the model marked, whichever field of the billing data it was hidden in.
+    """
+
+    if isinstance(value, str):
+        return scrub(value, MAX_IDENTIFIER_LENGTH)[0]
+    if isinstance(value, dict):
+        return {scrub_payload(key): scrub_payload(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [scrub_payload(item) for item in value]
+    return value
