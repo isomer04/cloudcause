@@ -22,18 +22,38 @@ from cloudcause_contracts import (
 )
 from cloudcause_knowledge import KnowledgeStore, load_knowledge_store
 from cloudcause_providers import get_data_provider
-from cloudcause_rate_limit import AIRequestGovernor, build_rate_limiter, run_with_retries
+from cloudcause_rate_limit import (
+    AIRequestGovernor,
+    RateLimitExceeded,
+    build_rate_limiter,
+    run_with_retries,
+)
 
 from .context import InvestigationContext
-from .live_limits import current_agent_call_budget
+from .live_limits import AgentCallLimitExceeded, current_agent_call_budget
 from .playbooks import PlaybookSpec, run_playbooks
-from .retry_policy import classify_live_agent_error
+from .retry_policy import classify_live_agent_error, status_code
 
 logger = logging.getLogger("cloudcause.rate_limit")
 
 
 class LiveAgentUnavailableError(RuntimeError):
     """Raised when live agent mode is requested but the framework cannot run."""
+
+
+def _fallback_reason(error: BaseException) -> str:
+    """Why the live agent failed, in words this repository wrote.
+
+    The reason is published in the report, which anyone who can reach the gateway
+    can read. A model provider's message quotes part of the API key on a 401 and
+    the organization id on a 429, so only the error class and status are kept.
+    """
+
+    name = type(error).__name__
+    if isinstance(error, LiveAgentUnavailableError | AgentCallLimitExceeded | RateLimitExceeded):
+        return f"{name}: {error}"
+    status = status_code(error)
+    return f"{name}, HTTP {status}" if status is not None else name
 
 
 class ProviderInvestigator:
@@ -157,7 +177,7 @@ class ProviderInvestigator:
                 ]
             except Exception as error:  # noqa: BLE001 - live mode must never break a run
                 ctx.warnings.append(
-                    f"live {self.framework} agent unavailable ({type(error).__name__}: {error}); "
+                    f"live {self.framework} agent unavailable ({_fallback_reason(error)}); "
                     "fell back to the deterministic playbooks"
                 )
                 status = "partial"
