@@ -152,3 +152,24 @@ async def test_evict_inactive_drops_idle_semaphores_but_keeps_held_ones() -> Non
         # fresh one and let concurrency exceed the maximum.
         assert "held" in limiter._semaphores
         assert "idle" not in limiter._semaphores
+
+
+async def test_eviction_does_not_give_a_spent_quota_back() -> None:
+    """An hourly bucket swept while still refilling would be rebuilt full."""
+
+    clock = FakeClock()
+    limiter = MemoryRateLimiter(clock=clock)
+
+    async def take() -> bool:
+        result = await limiter.acquire_tokens("client", capacity=3, refill_per_second=3 / 3600)
+        return result.allowed
+
+    assert [await take() for _ in range(4)] == [True, True, True, False]
+
+    clock.advance(360.0)
+    assert await limiter.evict_inactive(older_than_seconds=300.0) == 0
+    assert await take() is False
+
+    # Once it has refilled there is nothing left to remember, so it can go.
+    clock.advance(3600.0)
+    assert await limiter.evict_inactive(older_than_seconds=300.0) == 1
