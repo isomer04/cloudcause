@@ -15,9 +15,14 @@ from cloudcause_contracts import (
     PeriodComparison,
     Provider,
     ProviderTask,
+    scrub,
 )
 
 MAX_MUST_EXPLAIN = 3
+#: A task question holds at most 1,000 characters and names up to three resources.
+#: An Azure resource id alone can pass 300, so each name is shortened in the
+#: sentence. ``must_explain`` keeps the full ids.
+MAX_NAME_IN_QUESTION = 200
 
 
 def deterministic_summary(comparison: PeriodComparison) -> str:
@@ -65,10 +70,11 @@ def build_plan(
         )
         must_explain = [candidate.key for candidate in candidates[:MAX_MUST_EXPLAIN]]
         if candidates:
+            names = [scrub(key, MAX_NAME_IN_QUESTION)[0] for key in must_explain]
             question = (
                 f"Explain the {provider_comparison.absolute_change:+,.2f} "
                 f"{provider_comparison.currency} change in {provider} spending, starting with "
-                f"{', '.join(must_explain)}."
+                f"{', '.join(names)}."
             )
         else:
             question = (

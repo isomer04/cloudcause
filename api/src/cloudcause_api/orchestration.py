@@ -11,6 +11,9 @@ from typing import Any, Protocol
 import httpx
 from cloudcause_contracts import InvestigationReport, InvestigationRequest, Settings
 
+#: Room for loading, comparing, and validating around the specialists.
+_LIVE_MARGIN_SECONDS = 60.0
+
 
 class OrchestratorLink(Protocol):
     async def run(
@@ -39,6 +42,10 @@ class InProcessOrchestrator:
         return {"transport": self.transport, **await self.orchestrator.health()}
 
 
+class OrchestratorServiceError(RuntimeError):
+    """The orchestrator service answered, and said why it could not finish."""
+
+
 class HttpOrchestrator:
     """Calls the ADK orchestrator service over HTTP."""
 
@@ -47,17 +54,25 @@ class HttpOrchestrator:
     def __init__(self, settings: Settings) -> None:
         self.base_url = settings.orchestrator_url.rstrip("/")
         self.timeout = max(settings.worker_timeout_seconds * 3, 120.0)
+        # The specialists run side by side, so one live deadline covers them all.
+        self.live_timeout = max(
+            self.timeout, settings.worker_deadline_seconds(live=True) + _LIVE_MARGIN_SECONDS
+        )
 
     async def run(
         self, request: InvestigationRequest, investigation_id: str, emit: Any
     ) -> InvestigationReport:
         emit("investigate", f"Delegating to the ADK orchestrator at {self.base_url}")
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        timeout = self.live_timeout if request.live_agents_requested else self.timeout
+        async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
-                f"{self.base_url}/investigate", json=request.model_dump(mode="json")
+                f"{self.base_url}/investigate",
+                params={"investigation_id": investigation_id},
+                json=request.model_dump(mode="json"),
             )
-            response.raise_for_status()
-            report = InvestigationReport.model_validate(response.json())
+        if response.status_code >= 400:
+            raise OrchestratorServiceError(_service_detail(response))
+        report = InvestigationReport.model_validate(response.json())
         for status in report.provider_statuses:
             emit(
                 "investigate",
@@ -73,13 +88,23 @@ class HttpOrchestrator:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 response = await client.get(f"{self.base_url}/health")
                 return {"transport": self.transport, "url": self.base_url, **response.json()}
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, ValueError) as error:
             return {
                 "transport": self.transport,
                 "url": self.base_url,
                 "status": "unreachable",
                 "error": str(error),
             }
+
+
+def _service_detail(response: httpx.Response) -> str:
+    """The reason in the service's error envelope, as the in-process path would give it."""
+
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    return detail if isinstance(detail, str) else f"orchestrator returned HTTP {response.status_code}"
 
 
 def build_orchestrator_link(settings: Settings) -> OrchestratorLink:

@@ -39,18 +39,27 @@ class InProcessWorkerClient:
         return {"status": "ok", "transport": "inprocess", **self.investigator.capabilities()}
 
 
+#: Added to the worker's own deadline, so its error envelope arrives before this
+#: client gives up and reports a bare timeout instead.
+_CLIENT_MARGIN_SECONDS = 5.0
+
+
 class HttpWorkerClient:
     """Calls a provider specialist over its versioned HTTP contract."""
 
-    def __init__(self, provider: Provider, base_url: str, timeout: float) -> None:
+    def __init__(
+        self, provider: Provider, base_url: str, timeout: float, live_timeout: float | None = None
+    ) -> None:
         self.provider = provider
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.live_timeout = live_timeout if live_timeout is not None else timeout
 
     async def investigate(self, request: WorkerRequest) -> WorkerResponse:
         started = time.perf_counter()
+        timeout = self.live_timeout if request.request.live_agents_requested else self.timeout
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(f"{self.base_url}/investigate", json=request.model_dump(mode="json"))
                 if response.status_code >= 400:
                     detail = response.json().get("detail", response.text)
@@ -76,7 +85,7 @@ class HttpWorkerClient:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 response = await client.get(f"{self.base_url}/health")
                 return {"transport": "http", "url": self.base_url, **response.json()}
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, ValueError) as error:
             return {"status": "unreachable", "transport": "http", "url": self.base_url, "error": str(error)}
 
 
@@ -97,10 +106,11 @@ def build_worker_clients(
         "gcp": InProcessWorkerClient(GcpInvestigator(settings, knowledge, governor))
     }
     if settings.worker_mode == "http":
-        clients["aws"] = HttpWorkerClient("aws", settings.aws_worker_url, settings.worker_timeout_seconds)
-        clients["azure"] = HttpWorkerClient(
-            "azure", settings.azure_worker_url, settings.worker_timeout_seconds
+        timeout, live_timeout = (
+            settings.worker_deadline_seconds(live=live) + _CLIENT_MARGIN_SECONDS for live in (False, True)
         )
+        for provider, url in (("aws", settings.aws_worker_url), ("azure", settings.azure_worker_url)):
+            clients[provider] = HttpWorkerClient(provider, url, timeout, live_timeout)
         return clients
 
     from cloudcause_aws import AwsInvestigator

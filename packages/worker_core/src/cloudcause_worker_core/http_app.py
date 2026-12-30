@@ -51,7 +51,9 @@ def create_worker_app(investigator: ProviderInvestigator, title: str) -> FastAPI
                     investigation_id=request.investigation_id,
                 ).model_dump(mode="json"),
             )
-        timeout = investigator.settings.worker_timeout_seconds
+        timeout = investigator.settings.worker_deadline_seconds(
+            live=request.request.live_agents_requested
+        )
         try:
             return await asyncio.wait_for(investigator.investigate(request), timeout=timeout)
         except TimeoutError:

@@ -54,6 +54,9 @@ _POSTGRES_ALIASES = ("postgres", "postgresql", "psql", "pg")
 #: documentation filename would tie process startup to where a doc happens to live.
 _ROOT_MARKERS = ("pyproject.toml", "knowledge")
 
+#: Time left after the agent deadline for the playbooks to run and answer.
+LIVE_FALLBACK_SECONDS = 30.0
+
 #: Everything else counts as "on", so a typo never silently disables a guard.
 _FALSE_FLAGS = ("0", "false", "no", "off")
 
@@ -298,6 +301,18 @@ class Settings:
     @property
     def expected_findings_root(self) -> Path:
         return self.repo_root / "evaluations" / "expected_findings"
+
+    def worker_deadline_seconds(self, *, live: bool) -> float:
+        """How long one specialist may take to answer over HTTP.
+
+        A live agent may use all of ``max_agent_seconds`` and then falls back to the
+        playbooks. A deadline shorter than that cuts the worker off before the
+        fallback, so the run loses findings it would have kept in one process.
+        """
+
+        if not live:
+            return self.worker_timeout_seconds
+        return max(self.worker_timeout_seconds, self.max_agent_seconds + LIVE_FALLBACK_SECONDS)
 
     def worker_url(self, provider: str) -> str:
         return {"aws": self.aws_worker_url, "azure": self.azure_worker_url}.get(
