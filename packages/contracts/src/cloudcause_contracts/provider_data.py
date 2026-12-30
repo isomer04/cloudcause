@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from .common import CloudCauseModel, DataOrigin, Provenance, Provider, SourceResult
+from .common import CloudCauseModel, DataOrigin, Provenance, Provider, SourceResult, UtcDatetime
 
 ChargeCategory = Literal["usage", "purchase", "tax", "credit", "adjustment", "unknown"]
 
@@ -84,7 +84,7 @@ class CloudResource(CloudCauseModel):
     resource_type: str
     region_id: str | None = None
     state: str = "unknown"
-    created_at: datetime | None = None
+    created_at: UtcDatetime | None = None
     tags: dict[str, str] = Field(default_factory=dict)
     attributes: dict[str, str] = Field(default_factory=dict)
 
@@ -97,7 +97,7 @@ class CloudResource(CloudCauseModel):
 
 
 class MetricPoint(CloudCauseModel):
-    timestamp: datetime
+    timestamp: UtcDatetime
     value: float
 
 
@@ -127,7 +127,7 @@ class AuditEvent(CloudCauseModel):
     provider: Provider
     event_id: str
     event_name: str
-    event_time: datetime
+    event_time: UtcDatetime
     source: str
     actor: str | None = None
     actor_type: str = "unknown"

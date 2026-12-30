@@ -503,3 +503,33 @@ def test_a_single_day_export_is_refused_at_seal_not_reported_as_new_spend() -> N
         response = client.post(f"{DATASETS}/{dataset_id}/seal")
     assert response.status_code == 422
     assert "one day only" in response.json()["detail"]
+
+
+def test_evidence_without_time_zones_does_not_break_the_dataset() -> None:
+    """Comparing a naive timestamp with an aware one used to fail every later read."""
+
+    metrics = {
+        "items": [
+            {
+                "resource_id": "nat-0ab12cd34ef56789a",
+                "metric_name": "BytesOutToDestination",
+                "points": [{"timestamp": "2026-07-14T00:00:00", "value": 1.0}],
+            }
+        ]
+    }
+    with TestClient(app) as client:
+        dataset_id = create(client)
+        assert put(client, dataset_id, "aws", "cost", aws_cur_json()).status_code == 200
+        assert put(client, dataset_id, "aws", "metrics", json.dumps(metrics).encode()).status_code == 200
+        assert client.get(f"{DATASETS}/{dataset_id}").status_code == 200
+        assert client.post(f"{DATASETS}/{dataset_id}/seal").status_code == 200
+
+
+def test_a_malformed_cost_file_answers_422_not_500() -> None:
+    rows = json.loads(aws_cur_json())["rows"][:1]
+    rows[0]["line_item_usage_start_date"] = ""
+    with TestClient(app, raise_server_exceptions=False) as client:
+        dataset_id = create(client)
+        response = put(client, dataset_id, "aws", "cost", json.dumps({"rows": rows}).encode())
+    assert response.status_code == 422
+    assert "unreadable_date" in response.json()["detail"]

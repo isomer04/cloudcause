@@ -1,7 +1,13 @@
 """FOCUS normalization for CloudCause."""
 
 from .categories import service_category
-from .normalizer import filter_records, to_focus_record, to_focus_records, total_cost
+from .normalizer import (
+    ANALYZED_CHARGE_CATEGORIES,
+    filter_records,
+    to_focus_record,
+    to_focus_records,
+    total_cost,
+)
 from .parsers import (
     PARSERS,
     as_float,
@@ -9,6 +15,7 @@ from .parsers import (
     parse_aws_rows,
     parse_azure_cost_management,
     parse_gcp_billing_export,
+    usage_date,
 )
 from .versions import (
     SUPPORTED_EXPORT_SCHEMA_VERSIONS,
@@ -19,6 +26,7 @@ from .versions import (
 )
 
 __all__ = [
+    "ANALYZED_CHARGE_CATEGORIES",
     "PARSERS",
     "SUPPORTED_EXPORT_SCHEMA_VERSIONS",
     "SUPPORTED_FOCUS_VERSIONS",
@@ -35,4 +43,5 @@ __all__ = [
     "to_focus_record",
     "to_focus_records",
     "total_cost",
+    "usage_date",
 ]

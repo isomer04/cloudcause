@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Generic, Literal, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 Provider = Literal["aws", "azure", "gcp"]
 PROVIDERS: tuple[Provider, ...] = ("aws", "azure", "gcp")
@@ -26,8 +26,22 @@ def utcnow() -> datetime:
     return datetime.now(tz=UTC)
 
 
+def as_utc(value: datetime) -> datetime:
+    """The same instant in UTC. A timestamp with no offset is taken to be UTC already."""
+
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+#: A timestamp from provider or uploaded data. Billing days are UTC days, so
+#: ``.date()`` has to mean the UTC day whatever offset the file was written in, and
+#: a file with no offsets must still compare with one that has them.
+UtcDatetime = Annotated[datetime, AfterValidator(as_utc)]
+
+
 class CloudCauseModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    # NaN and infinity are refused everywhere: one of them in a sum of costs makes
+    # every total built on it unreadable, and JSON cannot carry them anyway.
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, allow_inf_nan=False)
 
 
 def reconcile_origin(data: Any) -> Any:
@@ -97,9 +111,9 @@ class Provenance(CloudCauseModel):
 
     provider: Provider
     source: str
-    observed_at: datetime
-    retrieved_at: datetime
-    data_through: datetime
+    observed_at: UtcDatetime
+    retrieved_at: UtcDatetime
+    data_through: UtcDatetime
     origin: DataOrigin = "fixture"
     is_fixture: bool = True
     schema_version: str = "1"
