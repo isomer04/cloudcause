@@ -9,7 +9,7 @@ import json
 import os
 import sys
 from collections.abc import Iterator
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
@@ -76,6 +76,23 @@ def offline_env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("CLOUDCAUSE_WORKER_MODE", "inprocess")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+
+#: Shortly after the billing rules were last reviewed (2026-07-27).
+KNOWLEDGE_CLOCK = datetime(2026, 8, 1, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def knowledge_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Judge rule freshness on a fixed day.
+
+    A rule goes stale 180 days after its review and then caps confidence. Read
+    against the real clock, tests about scoring and citations would start failing
+    on 2027-01-24 with no change to the code. Staleness has its own tests, which
+    pass the date they mean.
+    """
+
+    monkeypatch.setattr("cloudcause_knowledge.store.utcnow", lambda: KNOWLEDGE_CLOCK)
 
 
 @pytest.fixture
