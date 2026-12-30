@@ -112,13 +112,30 @@ class MetricSeries(CloudCauseModel):
     def window_total(self, start: date, end: date) -> float:
         return sum(p.value for p in self.points if start <= p.timestamp.date() <= end)
 
+    @property
+    def _adds_up(self) -> bool:
+        """Whether a day's points are parts of a daily total, as hourly sums are."""
+
+        return any(word in self.statistic.lower() for word in ("sum", "total", "count", "delta"))
+
+    def _window_values(self, start: date, end: date) -> list[float]:
+        """One total per UTC day for an additive statistic, else every point as it is."""
+
+        points = [point for point in self.points if start <= point.timestamp.date() <= end]
+        if not self._adds_up:
+            return [point.value for point in points]
+        by_day: dict[date, float] = {}
+        for point in points:
+            day = point.timestamp.date()
+            by_day[day] = by_day.get(day, 0.0) + point.value
+        return list(by_day.values())
+
     def window_average(self, start: date, end: date) -> float:
-        values = [p.value for p in self.points if start <= p.timestamp.date() <= end]
+        values = self._window_values(start, end)
         return sum(values) / len(values) if values else 0.0
 
     def window_max(self, start: date, end: date) -> float:
-        values = [p.value for p in self.points if start <= p.timestamp.date() <= end]
-        return max(values) if values else 0.0
+        return max(self._window_values(start, end), default=0.0)
 
 
 class AuditEvent(CloudCauseModel):
