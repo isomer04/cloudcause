@@ -42,8 +42,8 @@ def report_to_markdown(report: InvestigationReport) -> str:
     )
     lines.append(
         f"**Total change:** {_money(report.total_absolute_change, report.currency)} "
-        f"({_percent(report.total_percent_change)}) from "
-        f"{_money(report.total_baseline_cost, report.currency)} to "
+        f"({_percent(report.total_percent_change)}) from a length-adjusted "
+        f"{_money(report.comparable_baseline_cost(), report.currency)} to "
         f"{_money(report.total_current_cost, report.currency)}"
     )
     data_through = report.data_through()

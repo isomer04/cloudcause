@@ -227,7 +227,9 @@ def gather_evidence(
     factory = ctx.evidence
     evidence: list[Evidence] = [factory.cost_change(candidate)]
 
-    usage = factory.usage_change(candidate)
+    usage = factory.usage_change(
+        candidate, baseline_scale=ctx.current_period.days / ctx.baseline_period.days
+    )
     if usage is not None:
         evidence.append(usage)
 

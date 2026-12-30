@@ -296,6 +296,7 @@ class Orchestrator:
             baseline_period=request.baseline_period,
             total_current_cost=comparison.total_current_cost,
             total_baseline_cost=comparison.total_baseline_cost,
+            total_expected_baseline_cost=comparison.total_expected_baseline_cost,
             total_absolute_change=comparison.total_absolute_change,
             total_percent_change=comparison.total_percent_change,
             currency=currency,
@@ -435,12 +436,33 @@ def _deterministic_summary(report: InvestigationReport, supported_ratio: float) 
         return " ".join(lines)
 
     attributed = report.reconciliation.attributed_change if report.reconciliation else 0.0
-    share = f"{(attributed / report.total_absolute_change) * 100:.0f}%" if report.total_absolute_change else "0%"
     count = len(report.findings)
     return (
         f"{_movement_sentence(report)} "
-        f"{count} evidence-backed finding{'s' if count != 1 else ''} "
-        f"account{'s' if count == 1 else ''} for {share} of the change, and "
+        f"{_coverage_sentence(count, attributed, report)}, and "
         f"{supported_ratio:.0%} of published findings cite both evidence and a versioned "
         "billing rule. Every recommendation needs human approval; CloudCause changed nothing."
+    )
+
+
+def _coverage_sentence(count: int, attributed: float, report: InvestigationReport) -> str:
+    """How much of the change the findings explain, as a share only when it is one.
+
+    Findings explain increases, and the total is net of whatever fell. When a saving
+    elsewhere hides part of an increase, the ratio passes 100% or turns negative and
+    stops meaning anything, so the amounts are stated instead.
+    """
+
+    total = report.total_absolute_change
+    plural = "" if count == 1 else "s"
+    if total > 0 and round(attributed / total, 2) <= 1.0:
+        verb = "accounts" if count == 1 else "account"
+        return (
+            f"{count} evidence-backed finding{plural} {verb} for "
+            f"{(attributed / total) * 100:.0f}% of the change"
+        )
+    verb = "explains" if count == 1 else "explain"
+    return (
+        f"{count} evidence-backed finding{plural} {verb} {attributed:,.2f} {report.currency} of "
+        "increases, partly or fully offset by decreases elsewhere"
     )

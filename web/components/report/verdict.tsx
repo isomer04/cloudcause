@@ -60,7 +60,7 @@ export function Verdict({ report }: { report: InvestigationReport }) {
         <Figure label="This period" value={money(report.total_current_cost, currency)} />
         <Figure
           label="Baseline, length-adjusted"
-          value={money(report.total_baseline_cost, currency)}
+          value={money(report.total_expected_baseline_cost ?? report.total_baseline_cost, currency)}
         />
         <Figure
           label="Explained by findings"

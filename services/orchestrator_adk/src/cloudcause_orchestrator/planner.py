@@ -33,9 +33,12 @@ def deterministic_summary(comparison: PeriodComparison) -> str:
             f"{provider_comparison.currency} ({percent}), "
             f"{len(provider_comparison.candidates)} material candidate(s)"
         )
+    baseline = comparison.total_expected_baseline_cost
+    if baseline is None:
+        baseline = comparison.total_baseline_cost
     total = (
         f"total change {comparison.total_absolute_change:+,.2f} "
-        f"from {comparison.total_baseline_cost:,.2f} to {comparison.total_current_cost:,.2f}"
+        f"from a length-adjusted {baseline:,.2f} to {comparison.total_current_cost:,.2f}"
     )
     return f"{total}. " + "; ".join(parts) if parts else total
 

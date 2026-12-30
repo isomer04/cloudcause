@@ -82,7 +82,11 @@ class EvidenceFactory:
             numeric_unit=candidate.currency,
         )
 
-    def usage_change(self, candidate: AnomalyCandidate) -> Evidence | None:
+    def usage_change(
+        self, candidate: AnomalyCandidate, baseline_scale: float = 1.0
+    ) -> Evidence | None:
+        """Usage movement. ``baseline_scale`` fits the baseline to the current period's length."""
+
         if candidate.current_quantity <= 0 and candidate.baseline_quantity <= 0:
             return None
         quantity_percent = (
@@ -96,8 +100,9 @@ class EvidenceFactory:
                 f" Effective unit cost moved from {candidate.unit_cost_baseline:,.6f} to "
                 f"{candidate.unit_cost_current:,.6f} {candidate.currency} per unit."
             )
+        expected_quantity = candidate.baseline_quantity * baseline_scale
         statement = (
-            f"Usage quantity for {candidate.key} moved from {candidate.baseline_quantity:,.2f} to "
+            f"Usage quantity for {candidate.key} moved from {expected_quantity:,.2f} to "
             f"{candidate.current_quantity:,.2f} ({quantity_percent}).{unit_note}"
         )
         return self._build(
@@ -105,7 +110,7 @@ class EvidenceFactory:
             source_type="usage",
             source_id=candidate.key,
             statement=statement,
-            numeric_value=candidate.current_quantity - candidate.baseline_quantity,
+            numeric_value=round(candidate.current_quantity - expected_quantity, 6),
             numeric_unit="usage units",
         )
 

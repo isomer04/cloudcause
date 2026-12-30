@@ -206,6 +206,8 @@ export interface PeriodComparison {
   providers: ProviderComparison[];
   total_current_cost: number;
   total_baseline_cost: number;
+  /** Baseline scaled to the current period's length; null in older stored reports. */
+  total_expected_baseline_cost: number | null;
   total_absolute_change: number;
   total_percent_change: number | null;
   reconciliation: Reconciliation | null;
@@ -261,6 +263,8 @@ export interface InvestigationReport {
   baseline_period: DateRange;
   total_current_cost: number;
   total_baseline_cost: number;
+  /** Baseline scaled to the current period's length; null in older stored reports. */
+  total_expected_baseline_cost: number | null;
   total_absolute_change: number;
   total_percent_change: number | null;
   currency: string;

@@ -112,6 +112,9 @@ class PeriodComparison(CloudCauseModel):
     providers: list[ProviderComparison] = Field(default_factory=list)
     total_current_cost: float = 0.0
     total_baseline_cost: float = 0.0
+    #: The baseline scaled to the length of the current period: the figure
+    #: ``total_absolute_change`` is measured from. ``None`` in older stored data.
+    total_expected_baseline_cost: float | None = None
     total_absolute_change: float = 0.0
     total_percent_change: float | None = None
     reconciliation: Reconciliation | None = None
