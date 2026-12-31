@@ -172,3 +172,37 @@ def test_a_credential_in_a_utf16_file_is_still_refused() -> None:
     text = json.dumps({"rows": [cur_row(13, aws_secret_access_key="not-a-real-one")]})
     with pytest.raises(CredentialInUploadError):
         parse_source("aws", "cost", text.encode("utf-16"), SETTINGS)
+
+
+def test_a_cost_split_by_an_unquoted_separator_is_refused() -> None:
+    """``1,234.56`` without quotes is two CSV cells, and the first one is a valid number."""
+
+    header = list(cur_row(13))
+    header.remove("line_item_unblended_cost")
+    header.append("line_item_unblended_cost")
+    lines = [",".join(header)]
+    for day, cost in ((13, "10.00"), (14, "1,234.56"), (15, "10.00,,")):
+        row = cur_row(day, line_item_unblended_cost=cost)
+        lines.append(",".join(row[name] for name in header))
+    parsed = parse_source("aws", "cost", "\n".join(lines).encode(), SETTINGS)
+    assert total(parsed) == 20.0
+    assert [(item.row_number, item.code) for item in parsed.rejections] == [(2, "extra_cells")]
+    assert any("missing from every total" in warning for warning in parsed.warnings)
+
+
+def test_a_blank_amount_is_the_same_as_an_absent_one() -> None:
+    row = cur_row(13, line_item_net_amortized_cost="  ")
+    parsed = parse_source("aws", "cost", aws(row), SETTINGS)
+    assert parsed.rejections == []
+    assert total(parsed) == 10.0
+
+
+def test_many_tiny_gcp_costs_still_add_up() -> None:
+    row = {
+        "usage_start_time": "2026-07-13T00:00:00Z",
+        "service.description": "Cloud Storage",
+        "cost": "0.0000004",
+        "currency": "USD",
+    }
+    parsed = parse_source("gcp", "cost", json.dumps([row] * 1000).encode(), SETTINGS)
+    assert total(parsed) == 0.0004

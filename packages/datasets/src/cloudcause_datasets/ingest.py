@@ -456,7 +456,7 @@ def parse_cost_source(provider: Provider, payload: bytes, settings: Settings) ->
     result.raw_rows = len(raw_rows)
 
     row_numbers, rejections = _readable_rows(provider, named)
-    unreadable = sum(1 for item in rejections if item.code == "unreadable_amount")
+    unreadable = sum(1 for item in rejections if item.code in ("unreadable_amount", "extra_cells"))
     readable = [raw_rows[number - 1] for number in row_numbers]
     if provider == "azure":
         records = parse_azure_cost_management(
@@ -492,8 +492,8 @@ def parse_cost_source(provider: Provider, payload: bytes, settings: Settings) ->
     if unreadable:
         result.warnings.append(
             f"{unreadable:,} row(s) hold a cost or quantity that is not a plain number, such as one "
-            "with a thousands separator. Their cost is missing from every total. Export the amounts "
-            "as plain numbers and upload the file again."
+            "with a thousands separator, or have more cells than the header. Their cost is missing "
+            "from every total. Export the amounts as plain numbers and upload the file again."
         )
 
     result.currency = check_single_currency(usable)
@@ -534,6 +534,17 @@ def _readable_rows(
                 )
             )
             continue
+        # ``csv.DictReader`` files cells past the header under ``None``. An unquoted
+        # "1,234.56" is two cells, so the cost column would read as 1.
+        if any(str(cell).strip() for cell in row.get(None) or ()):  # type: ignore[call-overload]
+            rejections.append(
+                DatasetRowRejection(
+                    row_number=number,
+                    code="extra_cells",
+                    detail="the row has more cells than the header, so its columns cannot be trusted",
+                )
+            )
+            continue
         bad = [name for name in COST_AMOUNT_COLUMNS[provider] if not _is_amount(row.get(name))]
         if bad:
             rejections.append(
@@ -551,7 +562,7 @@ def _readable_rows(
 def _is_amount(value: Any) -> bool:
     """An absent amount is fine. A present one has to be a finite number."""
 
-    if value is None or value == "":
+    if value is None or (isinstance(value, str) and not value.strip()):
         return True
     try:
         return isfinite(float(value))

@@ -10,6 +10,7 @@ import pytest
 from cloudcause_anomaly import compare_periods
 from cloudcause_api.orchestration import HttpOrchestrator, OrchestratorServiceError
 from cloudcause_aws import AwsInvestigator
+from cloudcause_azure import AzureInvestigator
 from cloudcause_contracts import (
     CostRecord,
     InvestigationRequest,
@@ -56,6 +57,46 @@ async def test_the_report_carries_the_gateways_investigation_id(link: HttpOrches
     report = await link.run(_request(), "inv-gateway-0001", lambda *args, **kwargs: None)
     assert report.investigation_id == "inv-gateway-0001"
     assert report.plan is not None and report.plan.investigation_id == "inv-gateway-0001"
+
+
+@pytest.mark.parametrize("scenario_id", ["default", "aws-cost-only-unexplained"])
+async def test_every_hop_over_http_gives_the_same_report(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings, scenario_id: str
+) -> None:
+    """Gateway to orchestrator to workers, all over HTTP, against one process."""
+
+    request = _request(providers=["aws", "azure", "gcp"] if scenario_id == "default" else ["aws"], scenario_id=scenario_id)
+    local = await Orchestrator(settings).run(request, investigation_id="inv-parity-0001")
+
+    http = settings.with_overrides(worker_mode="http", orchestrator_mode="http")
+    monkeypatch.setattr(orchestrator_app.state, "orchestrator", Orchestrator(http))
+    apps = {
+        http.orchestrator_url: orchestrator_app,
+        http.aws_worker_url: create_worker_app(AwsInvestigator(http), "aws"),
+        http.azure_worker_url: create_worker_app(AzureInvestigator(http), "azure"),
+    }
+    real_client = httpx.AsyncClient
+
+    def client(**kwargs: object) -> httpx.AsyncClient:
+        mounts = {url.rstrip("/"): httpx.ASGITransport(app=app) for url, app in apps.items()}
+        return real_client(mounts=mounts, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    remote = await HttpOrchestrator(http).run(request, "inv-parity-0001", lambda *a, **k: None)
+
+    assert local.findings, "an empty report would prove nothing"
+    assert _stable(remote.model_dump(mode="json")) == _stable(local.model_dump(mode="json"))
+
+
+def _stable(value: object) -> object:
+    """A report without the clock readings, which differ between any two runs."""
+
+    clocks = {"generated_at", "created_at", "retrieved_at", "duration_seconds"}
+    if isinstance(value, dict):
+        return {key: _stable(item) for key, item in value.items() if key not in clocks}
+    if isinstance(value, list):
+        return [_stable(item) for item in value]
+    return value
 
 
 async def test_a_failed_run_says_why(link: HttpOrchestrator) -> None:

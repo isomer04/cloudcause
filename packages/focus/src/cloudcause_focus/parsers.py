@@ -252,7 +252,7 @@ def parse_gcp_billing_export(rows: Iterable[Mapping[str, Any]]) -> list[CostReco
                 usage_quantity=as_float(row.get("usage.amount")),
                 usage_unit=str(row.get("usage.unit") or "unit"),
                 billed_cost=cost,
-                effective_cost=round(cost + credits, 6),
+                effective_cost=cost + credits,
                 currency=str(row.get("currency") or "USD"),
                 tags=_as_tags(row.get("labels")),
                 commitment_discount_id=str(row.get("credits.name") or "") or None,
