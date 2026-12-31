@@ -95,7 +95,7 @@ evidence but the bill, which must refuse to name a cause.
 | Cost attribution accuracy | 100% |
 | Claims backed by evidence | 100% |
 | Unsupported claims per run | 0.00 |
-| Offline test suite | 682 passed, 15 skipped (697 with PostgreSQL) |
+| Offline test suite | 683 passed, 15 skipped (698 with PostgreSQL) |
 | Cost to reproduce all of it | $0.00 |
 
 ## Architecture

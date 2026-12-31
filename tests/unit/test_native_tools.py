@@ -265,3 +265,24 @@ async def test_finding_ids_stay_unique_across_a_retry(toolset: NativeToolset) ->
 
     retry = NativeToolset(toolset.ctx, toolset.playbooks)
     assert record(toolset, first) != record(retry, second)
+
+
+async def test_an_amount_needs_the_evidence_it_comes_from(toolset: NativeToolset) -> None:
+    """The publish gate sees only cited evidence, so the tool must not accept more."""
+
+    candidate_id = toolset.get_anomaly_candidates()[0]["candidate_id"]
+    first, second = toolset._candidate_evidence[candidate_id][:2]
+    saving = second.model_copy(update={"numeric_value": 77.0, "numeric_unit": "USD"})
+    toolset._candidate_evidence[candidate_id][1] = saving
+    finding = {
+        "candidate_id": candidate_id,
+        "category": "nat_gateway_misroute",
+        "suspected_root_cause": "Traffic left through the NAT gateway",
+        "recommendation": "Restoring the endpoint could save $77.",
+    }
+    refused = toolset.record_finding(**finding, evidence_ids=[first.evidence_id])
+    assert refused["accepted"] is False and "$77" in refused["error"]
+    accepted = toolset.record_finding(
+        **finding, evidence_ids=[first.evidence_id, saving.evidence_id]
+    )
+    assert accepted["accepted"] is True
