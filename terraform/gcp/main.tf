@@ -159,6 +159,13 @@ resource "google_cloud_run_v2_service" "api" {
         value = tostring(var.uploads_enabled)
       }
 
+      # Counted in stored JSON, but held as Python objects that took about four
+      # times as much memory when measured. The 512 MB default does not fit 2 GiB.
+      env {
+        name  = "CLOUDCAUSE_DATASET_STORE_MAX_BYTES"
+        value = "134217728"
+      }
+
       # resolve_peer_ip reads the LEFTMOST X-Forwarded-For entry, and Cloud Run
       # appends the real address after whatever the client sent. Trusting the
       # header here would let any caller choose its own rate-limit bucket and
