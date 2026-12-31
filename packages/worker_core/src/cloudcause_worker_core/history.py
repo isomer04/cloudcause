@@ -77,12 +77,20 @@ def redact_request(request: InvestigationRequest, salt: str = "") -> Investigati
 
 
 def redact_state(state: InvestigationState, salt: str = "") -> InvestigationState:
-    """Copy ``state`` with every stored account identifier hashed."""
+    """Copy ``state`` with every stored account identifier hashed.
+
+    The report names accounts too: each measured candidate carries the one it was
+    billed to, whether or not the request asked for it. Resource ids are left as
+    they are, which ADR 0019 records as a known limit.
+    """
 
     stored = state.model_copy(deep=True)
     stored.request = redact_request(stored.request, salt)
     if stored.report is not None:
         stored.report.request = redact_request(stored.report.request, salt)
+        if stored.report.comparison is not None:
+            for candidate in stored.report.comparison.all_candidates():
+                candidate.billing_account_id = hash_identifier(candidate.billing_account_id or "", salt) or None
     return stored
 
 

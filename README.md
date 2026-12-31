@@ -75,8 +75,8 @@ Findings      4               Validation issues 0        Warnings 0
 
 The residual 10.66 USD is diffuse drift on untagged, resource-less SKUs, planted
 deliberately: reconciliation guarantees the remainder is measured and declared, not
-that it is zero, and a report whose parts do not balance within tolerance does not
-publish. Confidence is derived from four independent axes rather than decorative —
+that it is zero, and a report whose parts do not balance within tolerance carries a
+warning that says so. Confidence is derived from four independent axes rather than decorative —
 the `aws-cost-only-unexplained` scenario publishes a genuine +72.00 USD spike as
 `unexplained_increase` at 0.39, naming the sources that would settle it instead of a
 cause it cannot evidence.
@@ -95,7 +95,7 @@ evidence but the bill, which must refuse to name a cause.
 | Cost attribution accuracy | 100% |
 | Claims backed by evidence | 100% |
 | Unsupported claims per run | 0.00 |
-| Offline test suite | 433 passed, 15 skipped (448 with PostgreSQL) |
+| Offline test suite | 683 passed, 15 skipped (698 with PostgreSQL) |
 | Cost to reproduce all of it | $0.00 |
 
 ## Architecture

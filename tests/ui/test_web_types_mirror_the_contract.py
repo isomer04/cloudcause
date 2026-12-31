@@ -341,3 +341,21 @@ def test_the_rail_can_clear_a_finished_report_from_the_console() -> None:
     assert "New investigation" not in console, (
         "the header button was removed; the rail is the single way back to a blank brief"
     )
+
+
+def test_the_console_follows_a_run_again_after_its_stream_is_cut() -> None:
+    """A host's request limit ends the stream, not the run.
+
+    The console used to ask for the state once and stop, so a run cut off midway
+    stayed on "Running" after the gateway had finished the report.
+    """
+
+    console = (WEB_ROOT / "components" / "console.tsx").read_text(encoding="utf-8")
+    assert "source.onerror = () => void finish();" in console
+    assert "setTimeout(() => subscribe(id), RESUBSCRIBE_DELAY_MS)" in console
+    assert "clearTimeout(resubscribeTimer.current)" in console, "a reset must cancel it"
+
+
+def test_the_unused_image_optimizer_is_off() -> None:
+    config = (WEB_ROOT / "next.config.ts").read_text(encoding="utf-8")
+    assert "images: { unoptimized: true }" in config

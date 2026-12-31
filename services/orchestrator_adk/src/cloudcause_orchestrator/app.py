@@ -16,7 +16,7 @@ from cloudcause_contracts import (
     InvestigationRequest,
     resolve_agent_mode,
 )
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
 
 from .orchestrator import Orchestrator
@@ -31,17 +31,26 @@ async def health() -> dict[str, object]:
 
 
 @app.post("/investigate", response_model=InvestigationReport)
-async def investigate(request: InvestigationRequest) -> InvestigationReport | JSONResponse:
+async def investigate(
+    request: InvestigationRequest,
+    investigation_id: str | None = Query(
+        None,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description="The gateway's id for this run, so the report and every worker use the same one",
+    ),
+) -> InvestigationReport | JSONResponse:
     orchestrator: Orchestrator = app.state.orchestrator
     request = resolve_agent_mode(request, orchestrator.settings.agent_mode)
     try:
-        return await orchestrator.run(request)
+        return await orchestrator.run(request, investigation_id=investigation_id)
     except Exception as error:  # noqa: BLE001 - returned as a common error envelope
         return JSONResponse(
             status_code=500,
             content=ErrorResponse(
                 error="investigation_failed",
                 detail=f"{type(error).__name__}: {error}",
+                investigation_id=investigation_id,
             ).model_dump(mode="json"),
         )
 

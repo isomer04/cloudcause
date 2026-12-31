@@ -15,10 +15,12 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import zlib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
+from math import isfinite
 from typing import Any
 
 from cloudcause_contracts import (
@@ -32,11 +34,13 @@ from cloudcause_contracts import (
     Provider,
     Recommendation,
     Settings,
+    as_utc,
 )
 from cloudcause_focus import (
     parse_aws_rows,
     parse_azure_cost_management,
     parse_gcp_billing_export,
+    usage_date,
 )
 
 GZIP_MAGIC = b"\x1f\x8b"
@@ -63,6 +67,25 @@ CREDENTIAL_FIELD_MARKERS = (
 AWS_COST_MARKERS = ("line_item_usage_start_date", "identity_line_item_id")
 GCP_COST_MARKERS = ("usage_start_time", "service.description")
 AZURE_COST_MARKER = "UsageDate"
+
+#: Per provider, the date column and the columns that hold money or quantity. A row
+#: where one of them is filled in but unreadable is rejected by name.
+COST_DATE_COLUMNS: dict[Provider, str] = {
+    "aws": "line_item_usage_start_date",
+    "azure": "UsageDate",
+    "gcp": "usage_start_time",
+}
+COST_AMOUNT_COLUMNS: dict[Provider, tuple[str, ...]] = {
+    "aws": (
+        "line_item_unblended_cost",
+        "line_item_net_amortized_cost",
+        "line_item_usage_amount",
+    ),
+    "azure": ("Cost", "CostUSD", "AmortizedCost", "UsageQuantity"),
+    "gcp": ("cost", "credits.amount", "usage.amount"),
+}
+
+_CURRENCY_CODE = re.compile(r"[A-Z]{3}")
 
 #: CloudTrail wraps its records in this envelope. Detection is by content, the
 #: same way :func:`_sniff_cost` tells a CUR from an Azure query result.
@@ -275,22 +298,33 @@ def _decode(payload: bytes) -> str:
 def _csv_rows(text: str, settings: Settings) -> list[dict[str, Any]]:
     reader = csv.DictReader(io.StringIO(text))
     rows: list[dict[str, Any]] = []
-    for row in reader:
-        rows.append(row)
-        if len(rows) > settings.upload_max_rows:
-            raise UploadTooLargeError(
-                f"the file holds more than {settings.upload_max_rows:,} rows"
-            )
+    try:
+        for row in reader:
+            rows.append(row)
+            if len(rows) > settings.upload_max_rows:
+                raise UploadTooLargeError(
+                    f"the file holds more than {settings.upload_max_rows:,} rows"
+                )
+    except csv.Error as error:
+        raise IngestError(f"the CSV could not be read past line {reader.line_num}: {error}") from error
     return rows
 
 
 def _json_document(text: str) -> Any:
     try:
-        return json.loads(text)
+        return json.loads(text, parse_constant=_refuse_constant)
     except json.JSONDecodeError as error:
         raise IngestError(
             f"the file is not valid JSON: {error.msg} at line {error.lineno}, column {error.colno}"
         ) from error
+    except RecursionError:
+        raise IngestError("the file is nested too deeply to be a billing export") from None
+
+
+def _refuse_constant(name: str) -> Any:
+    """``NaN`` and ``Infinity`` are not JSON, and not amounts of money either."""
+
+    raise IngestError(f"the file contains {name}, which is not a number")
 
 
 def sniff_cost_format(provider: Provider, payload: bytes) -> str:
@@ -341,6 +375,8 @@ def _csv_header(text: str) -> list[str]:
         return [column.strip() for column in next(reader)]
     except StopIteration:
         raise IngestError("the CSV file is empty") from None
+    except csv.Error as error:
+        raise IngestError(f"the CSV header could not be read: {error}") from error
 
 
 def _sniff_csv_cost(header: Sequence[str]) -> tuple[str | None, str]:
@@ -405,24 +441,42 @@ def parse_cost_source(provider: Provider, payload: bytes, settings: Settings) ->
     if detected == "azure-cost-management-json":
         document = document if document is not None else _json_document(text)
         properties = document.get("properties", document)
-        raw_rows = list(properties.get("rows", []))
+        columns = [
+            str(column.get("name")) if isinstance(column, Mapping) else ""
+            for column in properties.get("columns", [])
+        ]
+        raw_rows: list[Any] = list(properties.get("rows", []))
         if len(raw_rows) > settings.upload_max_rows:
             raise UploadTooLargeError(f"the file holds more than {settings.upload_max_rows:,} rows")
-        result.raw_rows = len(raw_rows)
-        records = parse_azure_cost_management(document)
-        result.data_through, result.data_through_note = azure_data_through(records)
-    elif detected.startswith("aws"):
-        rows = _cost_rows(detected, text, document, settings)
-        result.raw_rows = len(rows)
-        records = parse_aws_rows(rows)
-        result.data_through, result.data_through_note = _aws_data_through(rows, records)
+        named = [
+            dict(zip(columns, row, strict=False)) if isinstance(row, list) else {} for row in raw_rows
+        ]
     else:
-        rows = _cost_rows(detected, text, document, settings)
-        result.raw_rows = len(rows)
-        records = parse_gcp_billing_export(rows)
-        result.data_through, result.data_through_note = gcp_data_through(rows, records)
+        raw_rows = named = _cost_rows(detected, text, document, settings)
+    result.raw_rows = len(raw_rows)
 
-    usable, rejections = _validate_cost_records(records)
+    row_numbers, rejections = _readable_rows(provider, named)
+    unreadable = sum(1 for item in rejections if item.code in ("unreadable_amount", "extra_cells"))
+    readable = [raw_rows[number - 1] for number in row_numbers]
+    if provider == "azure":
+        records = parse_azure_cost_management(
+            {"properties": {"columns": [{"name": name} for name in columns], "rows": readable}}
+        )
+    elif provider == "aws":
+        records = parse_aws_rows(readable)
+    else:
+        records = parse_gcp_billing_export(readable)
+
+    if records:
+        if provider == "azure":
+            result.data_through, result.data_through_note = azure_data_through(records)
+        elif provider == "aws":
+            result.data_through, result.data_through_note = _aws_data_through(readable, records)
+        else:
+            result.data_through, result.data_through_note = gcp_data_through(readable, records)
+
+    usable, unusable = _validate_cost_records(records, row_numbers)
+    rejections = sorted([*rejections, *unusable], key=lambda item: item.row_number)
     result.rejections.extend(rejections)
     result.accepted_rows = len(usable)
     if not usable:
@@ -434,6 +488,12 @@ def parse_cost_source(provider: Provider, payload: bytes, settings: Settings) ->
                 if rejections
                 else "the file parsed but contained no rows."
             )
+        )
+    if unreadable:
+        result.warnings.append(
+            f"{unreadable:,} row(s) hold a cost or quantity that is not a plain number, such as one "
+            "with a thousands separator, or have more cells than the header. Their cost is missing "
+            "from every total. Export the amounts as plain numbers and upload the file again."
         )
 
     result.currency = check_single_currency(usable)
@@ -450,14 +510,74 @@ def parse_cost_source(provider: Provider, payload: bytes, settings: Settings) ->
     return result
 
 
+def _readable_rows(
+    provider: Provider, rows: Sequence[Mapping[str, Any]]
+) -> tuple[list[int], list[DatasetRowRejection]]:
+    """The 1-based numbers of rows whose date and amounts can be read at all.
+
+    The parsers turn an unreadable amount into zero, which is right for an absent
+    column and wrong for ``1,234.56``: the row would be accepted at no cost and the
+    total would be quietly too small.
+    """
+
+    readable: list[int] = []
+    rejections: list[DatasetRowRejection] = []
+    for number, row in enumerate(rows, start=1):
+        try:
+            usage_date(row.get(COST_DATE_COLUMNS[provider]))
+        except (ValueError, OverflowError):
+            rejections.append(
+                DatasetRowRejection(
+                    row_number=number,
+                    code="unreadable_date",
+                    detail=f"{COST_DATE_COLUMNS[provider]} is empty or not a date",
+                )
+            )
+            continue
+        # ``csv.DictReader`` files cells past the header under ``None``. An unquoted
+        # "1,234.56" is two cells, so the cost column would read as 1.
+        if any(str(cell).strip() for cell in row.get(None) or ()):  # type: ignore[call-overload]
+            rejections.append(
+                DatasetRowRejection(
+                    row_number=number,
+                    code="extra_cells",
+                    detail="the row has more cells than the header, so its columns cannot be trusted",
+                )
+            )
+            continue
+        bad = [name for name in COST_AMOUNT_COLUMNS[provider] if not _is_amount(row.get(name))]
+        if bad:
+            rejections.append(
+                DatasetRowRejection(
+                    row_number=number,
+                    code="unreadable_amount",
+                    detail=f"{', '.join(bad)} is not a plain number",
+                )
+            )
+            continue
+        readable.append(number)
+    return readable, rejections
+
+
+def _is_amount(value: Any) -> bool:
+    """An absent amount is fine. A present one has to be a finite number."""
+
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return True
+    try:
+        return isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _validate_cost_records(
-    records: Sequence[CostRecord],
+    records: Sequence[CostRecord], row_numbers: Sequence[int]
 ) -> tuple[list[CostRecord], list[DatasetRowRejection]]:
     """Drop rows that cannot carry a comparison, naming the column at fault."""
 
     usable: list[CostRecord] = []
     rejections: list[DatasetRowRejection] = []
-    for index, record in enumerate(records, start=1):
+    for index, record in zip(row_numbers, records, strict=True):
         if not record.service_name or record.service_name == "unknown":
             rejections.append(
                 DatasetRowRejection(
@@ -473,6 +593,17 @@ def _validate_cost_records(
                     row_number=index,
                     code="empty_row",
                     detail="cost and usage columns were both zero or absent",
+                )
+            )
+            continue
+        record.currency = record.currency.strip().upper()
+        if not _CURRENCY_CODE.fullmatch(record.currency):
+            # Printed next to every amount, so it cannot be free text.
+            rejections.append(
+                DatasetRowRejection(
+                    row_number=index,
+                    code="unreadable_currency",
+                    detail="the currency column is not a three-letter code",
                 )
             )
             continue
@@ -516,12 +647,18 @@ def aggregate_cost_records(records: Sequence[CostRecord]) -> list[CostRecord]:
         if existing is None:
             buckets[key] = record.model_copy(deep=True)
             continue
-        existing.usage_quantity = round(existing.usage_quantity + record.usage_quantity, 6)
-        existing.billed_cost = round(existing.billed_cost + record.billed_cost, 6)
-        existing.effective_cost = round(existing.effective_cost + record.effective_cost, 6)
+        existing.usage_quantity += record.usage_quantity
+        existing.billed_cost += record.billed_cost
+        existing.effective_cost += record.effective_cost
         existing.commitment_discount_id = existing.commitment_discount_id or record.commitment_discount_id
         existing.resource_name = existing.resource_name or record.resource_name
     aggregated = list(buckets.values())
+    # Rounded once, after the sum. Rounding at every step drops any row worth less
+    # than half a millionth, and an hourly export can hold a great many of those.
+    for record in aggregated:
+        record.usage_quantity = round(record.usage_quantity, 6)
+        record.billed_cost = round(record.billed_cost, 6)
+        record.effective_cost = round(record.effective_cost, 6)
     aggregated.sort(
         key=lambda record: (record.usage_date, record.service_name, record.resource_key())
     )
@@ -564,7 +701,7 @@ def _as_datetime(value: Any) -> datetime | None:
         parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return as_utc(parsed)
 
 
 def _hour_buckets(rows: Sequence[Mapping[str, Any]]) -> dict[date, set[int]]:
@@ -929,11 +1066,23 @@ def parse_source(
 
     refuse_credential_shaped_content(payload)
     expanded, compressed = decompress_if_needed(payload, settings)
-    refuse_credential_shaped_content(expanded)
-    result = (
-        parse_cost_source(provider, expanded, settings)
-        if kind == "cost"
-        else parse_evidence_source(provider, kind, expanded, settings)
-    )
+    # On the decoded text: UTF-16 puts a NUL between letters, so the raw bytes of a
+    # field name would not match.
+    refuse_credential_shaped_content(_decode(expanded).encode())
+    try:
+        result = (
+            parse_cost_source(provider, expanded, settings)
+            if kind == "cost"
+            else parse_evidence_source(provider, kind, expanded, settings)
+        )
+    except IngestError:
+        raise
+    except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError) as error:
+        # A file in the right shape can still hold anything. That is the upload's
+        # fault, not the gateway's, so it is a refusal and not a 500. The class
+        # name only: the message may quote a row value.
+        raise IngestError(
+            f"the file is not a readable {kind} export ({type(error).__name__})"
+        ) from None
     result.compressed = compressed
     return result

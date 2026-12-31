@@ -5,9 +5,19 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, time, timedelta
 
-from cloudcause_contracts import SUPPORTED_FOCUS_VERSION, CostRecord, DateRange, FocusRecord, Provider
+from cloudcause_contracts import (
+    SUPPORTED_FOCUS_VERSION,
+    ChargeCategory,
+    CostRecord,
+    DateRange,
+    FocusRecord,
+    Provider,
+)
 
 from .versions import require_supported_focus_version
+
+#: Charge categories the comparison covers. The rest are not usage signals.
+ANALYZED_CHARGE_CATEGORIES: tuple[ChargeCategory, ...] = ("usage", "purchase", "adjustment")
 
 
 def to_focus_record(record: CostRecord, focus_version: str = SUPPORTED_FOCUS_VERSION) -> FocusRecord:
@@ -54,12 +64,13 @@ def filter_records(
     periods: Sequence[DateRange] | None = None,
     providers: Sequence[Provider] | None = None,
     account_ids: Sequence[str] | None = None,
-    include_charge_categories: Sequence[str] = ("usage", "purchase", "adjustment"),
+    include_charge_categories: Sequence[str] = ANALYZED_CHARGE_CATEGORIES,
 ) -> list[CostRecord]:
     """Restrict records to the investigated scope.
 
     Credits and tax are excluded from anomaly analysis by default because they
-    are not usage signals, but they stay available for reconciliation.
+    are not usage signals, but they stay available for reconciliation. An empty
+    ``include_charge_categories`` keeps every category.
     """
 
     provider_set = set(providers) if providers else None

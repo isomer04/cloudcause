@@ -5,6 +5,11 @@
 #   open http://localhost:3000        (Next.js UI)
 #   open http://localhost:8000/docs   (gateway API)
 #
+# Everything behind the gateway is published on loopback only. The workers and the
+# orchestrator have no authentication and can spend a model key without passing the
+# gateway's limits, and PostgreSQL holds uploads behind a default password. A bare
+# "8101:8101" would offer all of them to the whole network, past most firewalls.
+#
 # Defaults are fixture data and stub agents: no cloud accounts, no model keys.
 
 name: cloudcause
@@ -52,7 +57,7 @@ services:
     command: ["cloudcause-aws-worker"]
     environment:
       <<: [*common-env, *dataset-env, *rate-limit-env]
-    ports: ["8101:8101"]
+    ports: ["127.0.0.1:8101:8101"]
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -67,7 +72,7 @@ services:
     command: ["cloudcause-azure-worker"]
     environment:
       <<: [*common-env, *dataset-env, *rate-limit-env]
-    ports: ["8102:8102"]
+    ports: ["127.0.0.1:8102:8102"]
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -82,7 +87,7 @@ services:
     command: ["cloudcause-orchestrator"]
     environment:
       <<: [*common-env, *dataset-env, *rate-limit-env]
-    ports: ["8100:8100"]
+    ports: ["127.0.0.1:8100:8100"]
     depends_on:
       aws-worker: {condition: service_healthy}
       azure-worker: {condition: service_healthy}
@@ -135,7 +140,7 @@ services:
       POSTGRES_DB: cloudcause
       POSTGRES_USER: cloudcause
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cloudcause-local-only}
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes: ["cloudcause-pgdata:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U cloudcause"]
@@ -144,7 +149,6 @@ services:
       retries: 5
 
   # Rate-limit buckets. No volume: a lost bucket costs one refill, not data.
-  # Loopback-only because this Redis has no password; containers use the network.
   redis:
     image: redis:7-alpine
     ports: ["127.0.0.1:6379:6379"]

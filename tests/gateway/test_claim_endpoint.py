@@ -23,10 +23,18 @@ def _stub_request() -> InvestigationRequest:
     )
 
 
+class _Dispatcher:
+    """Stands in for Cloud Tasks: the claim route only exists when dispatch is on."""
+
+    async def enqueue_claim(self, investigation_id: str) -> None:
+        return None
+
+
 @pytest.fixture
 def client() -> Iterator[TestClient]:
     original = main.settings
     main.configure(Settings.from_env({}))
+    main.tasks_dispatcher = _Dispatcher()  # type: ignore[assignment]
     try:
         with TestClient(app) as test_client:
             yield test_client
@@ -47,6 +55,19 @@ def test_first_claim_runs_the_job_a_duplicate_delivery_is_a_no_op(client: TestCl
     duplicate = client.post(f"/internal/investigations/{job.investigation_id}/claim")
     assert duplicate.status_code == 200
     assert duplicate.json()["claimed"] == "false"
+
+
+def test_the_public_gateway_has_no_claim_route_by_default(client: TestClient) -> None:
+    """A live job waits as ``queued``, and the job list is public.
+
+    An open claim route would let anyone who read the id start a second paid run.
+    """
+
+    main.tasks_dispatcher = None
+    job = main.jobs.create("inv-claim-0002", _stub_request())
+    response = client.post(f"/internal/investigations/{job.investigation_id}/claim")
+    assert response.status_code == 404
+    assert job.state.status == "queued"
 
 
 def test_claim_of_an_unknown_investigation_is_404(client: TestClient) -> None:

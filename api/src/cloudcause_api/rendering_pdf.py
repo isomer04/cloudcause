@@ -506,7 +506,7 @@ def _kpi_row(report: InvestigationReport, styles: dict[str, ParagraphStyle], wid
 
     columns = [
         cell("This period", _money(report.total_current_cost, report.currency)),
-        cell("Baseline (adjusted)", _money(report.total_baseline_cost, report.currency)),
+        cell("Baseline (adjusted)", _money(report.comparable_baseline_cost(), report.currency)),
         cell(
             "Change",
             _money(report.total_absolute_change, report.currency),
@@ -715,11 +715,14 @@ def _finding_stats(
     the headline figure on page one.
     """
 
-    share = finding.actual_cost_increase / total_change if total_change > 0 else 0.0
+    # The total is net of decreases, so a finding can exceed it. That is not a share.
+    share = finding.actual_cost_increase / total_change if total_change > 0 else None
+    if share is not None and round(share, 2) > 1.0:
+        share = None
     cells = [
         ("Increase this period", _money(finding.actual_cost_increase, currency), _INK),
         # Tinted to tie the figure to the bar drawn beneath it.
-        ("Share of increase", _percent_share(share), _BRAND),
+        ("Share of increase", "n/a" if share is None else _percent_share(share), _BRAND),
         ("Estimated monthly impact", _money(finding.estimated_monthly_impact, currency), _INK),
         ("Confidence", _confidence(finding.confidence), _INK),
     ]
@@ -755,7 +758,7 @@ def _finding_stats(
     # The bar carries no label of its own: the "Share of the increase" column
     # above already names it, and a second caption would be one element doing
     # a job another element has done.
-    return [table, Spacer(1, 6), _share_bar(share, width)]
+    return [table, Spacer(1, 6), _share_bar(share or 0.0, width)]
 
 
 def _percent_share(share: float) -> str:
@@ -924,7 +927,7 @@ def _provider_breakdown(report: InvestigationReport, styles: dict[str, Paragraph
     rows: list[list] = [
         [
             head("Provider"),
-            head("Baseline", True),
+            head("Baseline (adj.)", True),
             head("Current", True),
             head("Change", True),
             head("Percent", True),
@@ -940,7 +943,7 @@ def _provider_breakdown(report: InvestigationReport, styles: dict[str, Paragraph
                     _esc(provider.provider.upper()),
                     ParagraphStyle("provider", parent=styles["table_cell"], fontName="Helvetica-Bold"),
                 ),
-                Paragraph(_esc(_money(provider.baseline_cost, provider.currency)), styles["table_num"]),
+                Paragraph(_esc(_money(provider.expected_baseline_cost, provider.currency)), styles["table_num"]),
                 Paragraph(_esc(_money(provider.current_cost, provider.currency)), styles["table_num"]),
                 Paragraph(_esc(_money(provider.absolute_change, provider.currency)), styles["table_num"]),
                 Paragraph(_esc(_percent(provider.percent_change)), styles["table_num"]),

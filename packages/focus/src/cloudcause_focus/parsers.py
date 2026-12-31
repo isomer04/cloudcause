@@ -15,7 +15,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime
 from typing import Any
 
-from cloudcause_contracts import ChargeCategory, CostRecord
+from cloudcause_contracts import ChargeCategory, CostRecord, as_utc
 
 from .categories import service_category
 
@@ -25,6 +25,7 @@ _AWS_CHARGE_TYPES: dict[str, ChargeCategory] = {
     "savingsplancoverednusage": "usage",
     "savingsplancoveredusage": "usage",
     "savingsplanrecurringfee": "purchase",
+    "savingsplanupfrontfee": "purchase",
     "ripurchase": "purchase",
     "fee": "purchase",
     "tax": "tax",
@@ -32,10 +33,21 @@ _AWS_CHARGE_TYPES: dict[str, ChargeCategory] = {
     "refund": "credit",
     "savingsplannegation": "adjustment",
     "edpdiscount": "adjustment",
+    "privateratediscount": "adjustment",
+    "rivolumediscount": "adjustment",
+    "discount": "adjustment",
     # Cost Explorer's RECORD_TYPE spellings, which the live connector maps too.
     "rifee": "purchase",
     "enterprisediscountprogramdiscount": "adjustment",
     "bundleddiscount": "adjustment",
+}
+
+#: BigQuery billing export ``cost_type`` values. Without the column the sign decides.
+_GCP_COST_TYPES: dict[str, ChargeCategory] = {
+    "regular": "usage",
+    "tax": "tax",
+    "adjustment": "adjustment",
+    "rounding_error": "adjustment",
 }
 
 _AZURE_CHARGE_TYPES: dict[str, ChargeCategory] = {
@@ -72,11 +84,17 @@ def as_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
-def _as_date(value: Any) -> date:
+def usage_date(value: Any) -> date:
+    """The UTC day a provider timestamp falls on. Raises ``ValueError`` if it has none.
+
+    Billing days are UTC days in all three exports, so a timestamp written with
+    another offset is converted before its date is taken.
+    """
+
     if isinstance(value, date) and not isinstance(value, datetime):
         return value
     if isinstance(value, datetime):
-        return value.date()
+        return as_utc(value).date()
     if isinstance(value, int):  # Azure returns 20260713
         text = str(value)
         return date(int(text[0:4]), int(text[4:6]), int(text[6:8]))
@@ -85,7 +103,7 @@ def _as_date(value: Any) -> date:
         return date(int(text[0:4]), int(text[4:6]), int(text[6:8]))
     text = text.replace("Z", "+00:00")
     try:
-        return datetime.fromisoformat(text).date()
+        return as_utc(datetime.fromisoformat(text)).date()
     except ValueError:
         return date.fromisoformat(text[:10])
 
@@ -137,7 +155,7 @@ def parse_aws_rows(rows: Iterable[Mapping[str, Any]]) -> list[CostRecord]:
                 billing_account_id=str(
                     row.get("line_item_usage_account_id") or row.get("bill_payer_account_id") or "unknown"
                 ),
-                usage_date=_as_date(row.get("line_item_usage_start_date")),
+                usage_date=usage_date(row.get("line_item_usage_start_date")),
                 service_name=service,
                 service_category=service_category(service),
                 charge_category=aws_charge_category(line_type),
@@ -179,7 +197,7 @@ def parse_azure_cost_management(document: Mapping[str, Any]) -> list[CostRecord]
             CostRecord(
                 provider="azure",
                 billing_account_id=str(values.get("SubscriptionId") or "unknown"),
-                usage_date=_as_date(values.get("UsageDate")),
+                usage_date=usage_date(values.get("UsageDate")),
                 service_name=service,
                 service_category=service_category(service),
                 charge_category=_AZURE_CHARGE_TYPES.get(charge_type, "unknown"),
@@ -201,6 +219,14 @@ def parse_azure_cost_management(document: Mapping[str, Any]) -> list[CostRecord]
     return records
 
 
+def _gcp_charge_category(cost_type: Any, cost: float) -> ChargeCategory:
+    """Tax is posted as ordinary rows, so only ``cost_type`` can tell it from usage."""
+
+    key = str(cost_type or "regular").strip().lower().replace(" ", "_")
+    category = _GCP_COST_TYPES.get(key, "unknown")
+    return "credit" if category == "usage" and cost < 0 else category
+
+
 def parse_gcp_billing_export(rows: Iterable[Mapping[str, Any]]) -> list[CostRecord]:
     """Parse GCP BigQuery billing export rows (CSV or JSON with the same columns)."""
 
@@ -214,10 +240,10 @@ def parse_gcp_billing_export(rows: Iterable[Mapping[str, Any]]) -> list[CostReco
             CostRecord(
                 provider="gcp",
                 billing_account_id=str(row.get("billing_account_id") or "unknown"),
-                usage_date=_as_date(row.get("usage_start_time")),
+                usage_date=usage_date(row.get("usage_start_time")),
                 service_name=service,
                 service_category=service_category(service),
-                charge_category="usage" if cost >= 0 else "credit",
+                charge_category=_gcp_charge_category(row.get("cost_type"), cost),
                 charge_description=str(row.get("sku.description") or ""),
                 region_id=str(row.get("location.location") or "") or None,
                 resource_id=str(resource_id) if resource_id else None,
@@ -226,7 +252,7 @@ def parse_gcp_billing_export(rows: Iterable[Mapping[str, Any]]) -> list[CostReco
                 usage_quantity=as_float(row.get("usage.amount")),
                 usage_unit=str(row.get("usage.unit") or "unit"),
                 billed_cost=cost,
-                effective_cost=round(cost + credits, 6),
+                effective_cost=cost + credits,
                 currency=str(row.get("currency") or "USD"),
                 tags=_as_tags(row.get("labels")),
                 commitment_discount_id=str(row.get("credits.name") or "") or None,

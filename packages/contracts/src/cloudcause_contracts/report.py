@@ -36,6 +36,9 @@ class InvestigationReport(CloudCauseModel):
     baseline_period: DateRange
     total_current_cost: float = 0.0
     total_baseline_cost: float = 0.0
+    #: The baseline scaled to the length of the current period. ``None`` only in a
+    #: report stored before this field existed.
+    total_expected_baseline_cost: float | None = None
     total_absolute_change: float = 0.0
     total_percent_change: float | None = None
     currency: str = "USD"
@@ -52,6 +55,13 @@ class InvestigationReport(CloudCauseModel):
     data_origin: DataOrigin = "fixture"
     agent_mode: AgentMode = "stub"
     summary: str = ""
+
+    def comparable_baseline_cost(self) -> float:
+        """The baseline a reader can subtract from the current total."""
+
+        if self.total_expected_baseline_cost is None:
+            return self.total_baseline_cost
+        return self.total_expected_baseline_cost
 
     def data_through(self) -> datetime | None:
         stamps = [source.data_through for source in self.sources]

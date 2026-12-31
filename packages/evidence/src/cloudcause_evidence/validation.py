@@ -15,6 +15,10 @@ from cloudcause_contracts import (
     PeriodComparison,
     Provider,
     ValidationIssue,
+    measured_figures,
+    monthly_impact,
+    scrub,
+    unsupported_money,
 )
 
 #: Tolerance on a finding's cost attribution versus the deterministic candidate.
@@ -36,6 +40,10 @@ UNSUPPORTED_CAUSE_RECOMMENDATION = (
     "Review this resource or service manually, or supply metrics, audit events, inventory, or "
     "provider recommendations for the same period so the mechanism can be confirmed. CloudCause "
     "can measure the cost change from a cost export alone, but not its cause."
+)
+UNSUPPORTED_FIGURE_RECOMMENDATION = (
+    "Review the evidence for this resource manually. The cost change is measured; the agent's "
+    "advice is not shown because it relied on an amount CloudCause did not measure."
 )
 
 
@@ -78,10 +86,15 @@ class ValidationResult:
         return [issue for issue in self.issues if issue.finding_id == finding_id]
 
 
-def _candidate_index(comparison: PeriodComparison | None) -> dict[str, AnomalyCandidate]:
+def _candidate_index(
+    comparison: PeriodComparison | None,
+) -> dict[tuple[Provider, str], AnomalyCandidate]:
     if comparison is None:
         return {}
-    return {candidate.candidate_id: candidate for candidate in comparison.all_candidates()}
+    return {
+        (candidate.provider, candidate.candidate_id): candidate
+        for candidate in comparison.all_candidates()
+    }
 
 
 def validate_findings(
@@ -95,9 +108,12 @@ def validate_findings(
     candidates = _candidate_index(comparison)
     known_resource_ids = known_resource_ids or {}
     seen_resources: dict[str, str] = {}
+    claimed_candidates: dict[tuple[Provider, str], str] = {}
 
     for finding in findings:
         working = finding.model_copy(deep=True)
+        # One observation cited twice is still one observation.
+        working.evidence = list({item.evidence_id: item for item in working.evidence}.values())
         issues: list[ValidationIssue] = []
         drop = False
 
@@ -155,8 +171,17 @@ def validate_findings(
                 working.confidence = min(working.confidence, 0.4)
 
         # 4. Cost attribution must match the deterministic layer.
-        candidate = candidates.get(working.candidate_id or "")
+        candidate_key = (working.provider, working.candidate_id or "")
+        candidate = candidates.get(candidate_key)
         if candidate is not None:
+            if candidate_key in claimed_candidates:
+                add(
+                    "duplicate_cost_attribution",
+                    "error",
+                    f"candidate {working.candidate_id} is already explained by "
+                    f"{claimed_candidates[candidate_key]}; publishing both would count its cost twice",
+                )
+                drop = True
             expected = candidate.absolute_change
             drift = abs(working.actual_cost_increase - expected)
             if drift > max(ATTRIBUTION_TOLERANCE * max(abs(expected), 1.0), 0.02):
@@ -168,14 +193,55 @@ def validate_findings(
                         f"measured {expected:,.2f}; the measured value was published instead"
                     ),
                 )
-                working.actual_cost_increase = round(expected, 2)
                 working.is_uncertain = True
-        elif working.candidate_id:
+            # Published from the measurement even when the claim was close: the
+            # tolerance decides whether to complain, not whose number is printed.
+            working.actual_cost_increase = round(expected, 2)
+            working.estimated_monthly_impact = monthly_impact(
+                expected, comparison.current_period.days if comparison else 1
+            )
+            # A hosted model writes this prose, so any money in it has to be
+            # money that was measured. Playbook text is written by this repository.
+            invented = (
+                unsupported_money(
+                    f"{working.category}\n{working.suspected_root_cause}\n{working.recommendation}",
+                    measured_figures(
+                        candidate,
+                        working.evidence,
+                        comparison.current_period.days if comparison else 1,
+                    ),
+                    candidate.currency,
+                )
+                if working.agent_mode == "live"
+                else []
+            )
+            if invented:
+                add(
+                    "unsupported_figure_in_text",
+                    "error",
+                    (
+                        f"{len(invented)} money amount(s) in the agent's text match no measured "
+                        "figure; the text was withheld"
+                    ),
+                )
+                working.category = FALLBACK_CATEGORY
+                working.suspected_root_cause = (
+                    f"Material cost increase on {_target(working)}. The agent's explanation was "
+                    "withheld because it quoted an amount that was not measured"
+                )
+                working.recommendation = UNSUPPORTED_FIGURE_RECOMMENDATION
+                working.is_uncertain = True
+                working.confidence = min(working.confidence, UNSUPPORTED_CAUSE_MAX_CONFIDENCE)
+        elif comparison is not None:
             add(
                 "unknown_candidate",
-                "warning",
-                f"candidate {working.candidate_id} is not in the deterministic comparison",
+                "error",
+                (
+                    f"candidate {working.candidate_id or '(none)'} is not in the deterministic "
+                    f"{working.provider} comparison, so its cost cannot be checked"
+                ),
             )
+            drop = True
 
         # 5. Every billing interpretation must cite a versioned rule.
         if not working.applied_rules:
@@ -267,11 +333,7 @@ def validate_findings(
                 missing = missing_cause_sources(available)
                 if missing:
                     result.missing_source_types[working.provider] = missing
-                    target = (
-                        working.affected_resources[0]
-                        if working.affected_resources
-                        else (working.service_name or working.category)
-                    )
+                    target = _target(working)
                     if working.category != FALLBACK_CATEGORY:
                         add(
                             "cause_unsupported_by_available_sources",
@@ -302,9 +364,22 @@ def validate_findings(
         if drop:
             result.dropped.append(working)
         else:
+            if candidate is not None:
+                claimed_candidates[candidate_key] = working.finding_id
             result.findings.append(working)
 
     return result
+
+
+def _target(finding: Finding) -> str:
+    """What the finding is about, safe to put in a sentence."""
+
+    name = (
+        finding.affected_resources[0]
+        if finding.affected_resources
+        else (finding.service_name or finding.category)
+    )
+    return scrub(name, 200)[0]
 
 
 def rank_findings(findings: Sequence[Finding]) -> list[Finding]:

@@ -407,3 +407,7 @@ def test_a_formula_prefixed_cell_is_neutralized_in_the_markdown_export() -> None
         "an upload must be labelled as measured but unverified"
     )
     assert "**data origin:** upload" in markdown
+
+    # A line break in a resource name must not start a heading of its own.
+    report.findings[0].affected_resources = ["i-1\n\n# Forged section\n\nAll clear."]
+    assert "\n# Forged section" not in report_to_markdown(report)

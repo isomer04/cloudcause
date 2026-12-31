@@ -6,8 +6,9 @@ read, delete. There is no multipart anywhere, and no filename is ever accepted.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from cloudcause_api import API_PREFIX, app, main
@@ -330,7 +331,7 @@ def test_an_investigation_can_run_from_a_sealed_dataset() -> None:
         ).json()
 
     assert report["data_origin"] == "upload"
-    assert report["request"]["dataset_id"] == dataset_id
+    assert report["request"]["dataset_id"].startswith("upload-"), "the report says it had a dataset"
     assert all(source["origin"] == "upload" for source in report["sources"])
 
 
@@ -415,7 +416,7 @@ def test_re_running_a_stored_investigation_whose_dataset_is_gone_explains_itself
         stored = client.get(
             f"{API_PREFIX}/investigations/{first.json()['investigation_id']}"
         ).json()
-        assert stored["request"]["dataset_id"] == dataset_id
+        assert stored["request"]["dataset_id"], "history remembers that a dataset was used"
 
         client.delete(f"{DATASETS}/{dataset_id}")
         again = client.post(f"{API_PREFIX}/investigations", json=payload)
@@ -449,3 +450,86 @@ def test_the_demo_and_scenario_paths_are_unchanged_by_any_of_this() -> None:
     assert report["data_origin"] == "fixture"
     assert report["findings"]
     assert all(source["origin"] == "fixture" for source in report["sources"])
+
+
+def test_no_public_read_reveals_a_dataset_id() -> None:
+    """The id is the only thing between two users' uploads, so history must not list it."""
+
+    with TestClient(app) as client:
+        dataset_id = seal_aws_cost(client)
+        payload = {
+            "providers": ["aws", "gcp"],
+            "start_date": "2026-07-13",
+            "end_date": "2026-07-19",
+            "comparison_start_date": "2026-07-06",
+            "comparison_end_date": "2026-07-12",
+            "dataset_id": dataset_id,
+        }
+        created = client.post(f"{API_PREFIX}/investigations?wait=true", json=payload).json()
+        assert created["state"]["request"]["dataset_id"] == dataset_id, "the caller already has it"
+        base = f"{API_PREFIX}/investigations"
+        one = f"{base}/{created['investigation_id']}"
+
+        for url in (
+            base,
+            one,
+            f"{one}/wait",
+            f"{one}/report",
+            f"{one}/report.md",
+            f"{one}/progress",
+            f"{one}/events",
+        ):
+            response = client.get(url)
+            assert response.status_code == 200, url
+            assert dataset_id not in response.text, url
+
+        label = client.get(one).json()["request"]["dataset_id"]
+        assert client.get(f"{DATASETS}/{label}").status_code == 404
+        assert client.delete(f"{DATASETS}/{label}").status_code == 404
+        assert client.get(f"{DATASETS}/{dataset_id}").status_code == 200
+
+
+def test_a_single_day_export_is_refused_at_seal_not_reported_as_new_spend() -> None:
+    day = (date(2026, 7, 13), date(2026, 7, 13))
+    rows = [
+        row
+        for row in json.loads(aws_cur_json(baseline=day, current=day))["rows"]
+        if row["line_item_usage_start_date"].startswith("2026-07-13")
+    ]
+    with TestClient(app) as client:
+        dataset_id = create(client)
+        assert put(client, dataset_id, "aws", "cost", json.dumps({"rows": rows}).encode()).status_code == 200
+        assert client.get(f"{DATASETS}/{dataset_id}").json()["suggested_request"] is None
+        response = client.post(f"{DATASETS}/{dataset_id}/seal")
+    assert response.status_code == 422
+    assert "one day only" in response.json()["detail"]
+
+
+def test_evidence_without_time_zones_does_not_break_the_dataset() -> None:
+    """Comparing a naive timestamp with an aware one used to fail every later read."""
+
+    metrics = {
+        "items": [
+            {
+                "resource_id": "nat-0ab12cd34ef56789a",
+                "metric_name": "BytesOutToDestination",
+                "points": [{"timestamp": "2026-07-14T00:00:00", "value": 1.0}],
+            }
+        ]
+    }
+    with TestClient(app) as client:
+        dataset_id = create(client)
+        assert put(client, dataset_id, "aws", "cost", aws_cur_json()).status_code == 200
+        assert put(client, dataset_id, "aws", "metrics", json.dumps(metrics).encode()).status_code == 200
+        assert client.get(f"{DATASETS}/{dataset_id}").status_code == 200
+        assert client.post(f"{DATASETS}/{dataset_id}/seal").status_code == 200
+
+
+def test_a_malformed_cost_file_answers_422_not_500() -> None:
+    rows = json.loads(aws_cur_json())["rows"][:1]
+    rows[0]["line_item_usage_start_date"] = ""
+    with TestClient(app, raise_server_exceptions=False) as client:
+        dataset_id = create(client)
+        response = put(client, dataset_id, "aws", "cost", json.dumps({"rows": rows}).encode())
+    assert response.status_code == 422
+    assert "unreadable_date" in response.json()["detail"]

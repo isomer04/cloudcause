@@ -18,9 +18,19 @@ from cloudcause_contracts import (
     Provider,
     ProviderDataBundle,
     Recommendation,
+    scrub,
+    scrub_tags,
 )
 
-from .sanitize import scrub, scrub_tags
+#: Longest name quoted in a statement.
+_MAX_NAME = 300
+
+
+def _clean(*values: str | None) -> tuple[list[str], bool]:
+    """Scrub several provider-controlled names, and say whether any looked like an instruction."""
+
+    scrubbed = [scrub(value, _MAX_NAME) for value in values]
+    return [text for text, _ in scrubbed], any(flag for _, flag in scrubbed)
 
 
 class EvidenceFactory:
@@ -68,8 +78,9 @@ class EvidenceFactory:
             if candidate.percent_change is None
             else f"{candidate.percent_change:+.1f}% versus the length-adjusted baseline"
         )
+        (name,), flagged = _clean(candidate.key)
         statement = (
-            f"Effective cost for {candidate.key} moved from "
+            f"Effective cost for {name} moved from "
             f"{candidate.expected_baseline_cost:,.2f} to {candidate.current_cost:,.2f} "
             f"{candidate.currency} ({percent})."
         )
@@ -80,9 +91,14 @@ class EvidenceFactory:
             statement=statement,
             numeric_value=candidate.absolute_change,
             numeric_unit=candidate.currency,
+            untrusted=flagged,
         )
 
-    def usage_change(self, candidate: AnomalyCandidate) -> Evidence | None:
+    def usage_change(
+        self, candidate: AnomalyCandidate, baseline_scale: float = 1.0
+    ) -> Evidence | None:
+        """Usage movement. ``baseline_scale`` fits the baseline to the current period's length."""
+
         if candidate.current_quantity <= 0 and candidate.baseline_quantity <= 0:
             return None
         quantity_percent = (
@@ -96,8 +112,10 @@ class EvidenceFactory:
                 f" Effective unit cost moved from {candidate.unit_cost_baseline:,.6f} to "
                 f"{candidate.unit_cost_current:,.6f} {candidate.currency} per unit."
             )
+        expected_quantity = candidate.baseline_quantity * baseline_scale
+        (name,), flagged = _clean(candidate.key)
         statement = (
-            f"Usage quantity for {candidate.key} moved from {candidate.baseline_quantity:,.2f} to "
+            f"Usage quantity for {name} moved from {expected_quantity:,.2f} to "
             f"{candidate.current_quantity:,.2f} ({quantity_percent}).{unit_note}"
         )
         return self._build(
@@ -105,17 +123,21 @@ class EvidenceFactory:
             source_type="usage",
             source_id=candidate.key,
             statement=statement,
-            numeric_value=candidate.current_quantity - candidate.baseline_quantity,
+            numeric_value=round(candidate.current_quantity - expected_quantity, 6),
             numeric_unit="usage units",
+            untrusted=flagged,
         )
 
     def inventory(self, resource: CloudResource) -> Evidence:
         tag_text, tag_flag = scrub_tags(resource.tags)
         name_text, name_flag = scrub(resource.resource_name or resource.resource_id, 120)
+        (kind, region, state), detail_flag = _clean(
+            resource.resource_type, resource.region_id, resource.state
+        )
         created = resource.created_at.isoformat() if resource.created_at else "unknown"
         statement = (
-            f"Inventory shows {resource.resource_type} {name_text} in "
-            f"{resource.region_id or 'unknown region'}, state {resource.state}, created {created}, "
+            f"Inventory shows {kind} {name_text} in "
+            f"{region or 'unknown region'}, state {state}, created {created}, "
             f"tags: {tag_text}."
         )
         return self._build(
@@ -123,7 +145,7 @@ class EvidenceFactory:
             source_type="inventory",
             source_id=resource.resource_id,
             statement=statement,
-            untrusted=tag_flag or name_flag,
+            untrusted=tag_flag or name_flag or detail_flag,
         )
 
     def metric(self, series: MetricSeries, current: DateRange, baseline: DateRange) -> Evidence:
@@ -134,8 +156,9 @@ class EvidenceFactory:
             change = f"{((current_average - baseline_average) / baseline_average) * 100:+.1f}%"
         else:
             change = "no baseline activity"
+        (name, statistic, unit), flagged = _clean(series.metric_name, series.statistic, series.unit)
         statement = (
-            f"{series.metric_name} ({series.statistic}, {series.unit}) averaged "
+            f"{name} ({statistic}, {unit}) averaged "
             f"{baseline_average:,.2f} per day in the baseline and {current_average:,.2f} in the "
             f"current period ({change}), peaking at {current_peak:,.2f}."
         )
@@ -145,21 +168,26 @@ class EvidenceFactory:
             source_id=f"{series.resource_id}:{series.metric_name}",
             statement=statement,
             numeric_value=round(current_average, 4),
-            numeric_unit=series.unit,
+            numeric_unit=unit,
+            untrusted=flagged,
         )
 
     def audit(self, event: AuditEvent) -> Evidence:
         summary, summary_flag = scrub(event.summary, 240)
         actor, actor_flag = scrub(event.actor or "unknown", 120)
+        (source, event_name, source_ip), detail_flag = _clean(
+            event.source, event.event_name, event.source_ip
+        )
+        summary_flag = summary_flag or detail_flag
         origin = ""
-        if event.source_ip:
-            origin = f" from {event.source_ip}"
+        if source_ip:
+            origin = f" from {source_ip}"
             if event.source_location:
                 location, location_flag = scrub(event.source_location, 60)
                 summary_flag = summary_flag or location_flag
                 origin += f" ({location})"
         statement = (
-            f"{event.source} recorded {event.event_name} at {event.event_time.isoformat()} "
+            f"{source} recorded {event_name} at {event.event_time.isoformat()} "
             f"by {actor}{origin}. Reported detail: {summary or 'none'}"
         )
         evidence = self._build(
@@ -174,8 +202,10 @@ class EvidenceFactory:
 
     def recommendation(self, recommendation: Recommendation) -> Evidence:
         description, flagged = scrub(recommendation.description, 240)
+        (source, category), detail_flag = _clean(recommendation.source, recommendation.category)
+        flagged = flagged or detail_flag
         statement = (
-            f"{recommendation.source} reports a {recommendation.category} recommendation: "
+            f"{source} reports a {category} recommendation: "
             f"{description} Estimated monthly saving "
             f"{recommendation.estimated_monthly_savings:,.2f} {recommendation.currency}."
         )

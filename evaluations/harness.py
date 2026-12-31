@@ -44,6 +44,9 @@ class ScenarioResult:
     notes: list[str] = field(default_factory=list)
     duration_seconds: float = 0.0
     report: InvestigationReport | None = None
+    #: Whether the scenario plants a cause that has to be found. Without this a cause
+    #: that was missed looks the same as a scenario that has none.
+    expects_finding: bool = False
     root_cause_rank: int | None = None
     cost_error: float | None = None
     supported_claim_ratio: float = 1.0
@@ -104,6 +107,7 @@ def score_report(report: InvestigationReport, expectation: dict[str, Any]) -> Sc
         result.passed = not result.failures
         return result
 
+    result.expects_finding = True
     expected_top = expectation.get("top_finding") or {}
     index = _match_finding(findings, expected_top)
     if index is None:
@@ -214,18 +218,26 @@ class EvaluationSummary:
         return len(self.results)
 
     @property
+    def _with_a_cause(self) -> list[ScenarioResult]:
+        """The denominator for both rates below. A missed cause counts as a miss."""
+
+        return [r for r in self.results if r.expects_finding]
+
+    @property
     def top_k_rate(self) -> float:
-        ranked = [r for r in self.results if r.root_cause_rank is not None]
-        if not ranked:
+        expected = self._with_a_cause
+        if not expected:
             return 1.0
-        return round(sum(1 for r in ranked if r.root_cause_rank <= TOP_K) / len(ranked), 4)
+        found = sum(1 for r in expected if r.root_cause_rank is not None and r.root_cause_rank <= TOP_K)
+        return round(found / len(expected), 4)
 
     @property
     def attribution_accuracy(self) -> float:
-        scored = [r for r in self.results if r.cost_error is not None]
-        if not scored:
+        expected = self._with_a_cause
+        if not expected:
             return 1.0
-        return round(sum(1 for r in scored if r.cost_error <= 0.02) / len(scored), 4)
+        exact = sum(1 for r in expected if r.cost_error is not None and r.cost_error <= 0.02)
+        return round(exact / len(expected), 4)
 
     @property
     def supported_claim_ratio(self) -> float:

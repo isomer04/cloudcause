@@ -26,6 +26,8 @@ from .common import (
     Risk,
     SourceResult,
     SupportStatus,
+    UtcDatetime,
+    as_utc,
     reconcile_origin,
     utcnow,
 )
@@ -40,8 +42,10 @@ from .datasets import (
     DatasetSourceSummary,
     DatasetSummary,
 )
+from .figures import DAYS_PER_MONTH, measured_figures, monthly_impact, unsupported_money
 from .gateway import GatewayHealth, InvestigationCreated, ScenarioSummary
 from .investigation import (
+    MAX_PERIOD_DAYS,
     ErrorResponse,
     Evidence,
     Finding,
@@ -85,6 +89,13 @@ from .report import (
     ValidationIssue,
     ValidationSeverity,
 )
+from .sanitize import (
+    looks_like_injection,
+    render_untrusted_literal,
+    scrub,
+    scrub_payload,
+    scrub_tags,
+)
 from .settings import (
     AgentMode,
     DataMode,
@@ -109,6 +120,7 @@ __all__ = [
     "CostRecord",
     "DATASET_SOURCE_KINDS",
     "DATA_ORIGINS",
+    "DAYS_PER_MONTH",
     "DailyTotal",
     "DataMode",
     "DataOrigin",
@@ -134,6 +146,7 @@ __all__ = [
     "InvestigationState",
     "InvestigationStatus",
     "KnowledgeProvenance",
+    "MAX_PERIOD_DAYS",
     "MetricPoint",
     "MetricSeries",
     "PROVIDERS",
@@ -160,19 +173,29 @@ __all__ = [
     "SourceResult",
     "SupportStatus",
     "TOKEN_ATTRIBUTE_KEYS",
+    "UtcDatetime",
     "ValidationIssue",
     "ValidationSeverity",
     "WorkerRequest",
     "WorkerResponse",
     "WorkerStatus",
+    "as_utc",
     "determine_effective_agent_mode",
     "find_repo_root",
     "get_settings",
     "is_loopback_host",
     "load_env_file",
+    "looks_like_injection",
+    "measured_figures",
+    "monthly_impact",
     "reconcile_origin",
+    "render_untrusted_literal",
     "report_headline",
     "report_to_markdown",
     "resolve_agent_mode",
+    "scrub",
+    "scrub_payload",
+    "scrub_tags",
+    "unsupported_money",
     "utcnow",
 ]

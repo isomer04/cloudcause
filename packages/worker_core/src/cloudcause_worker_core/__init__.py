@@ -1,5 +1,7 @@
 """Shared investigation scaffolding for the three framework services."""
 
+from cloudcause_contracts import looks_like_injection, render_untrusted_literal, scrub, scrub_tags
+
 from .context import InvestigationContext
 from .engine import LiveAgentUnavailableError, ProviderInvestigator
 from .evidence import EvidenceFactory
@@ -36,7 +38,6 @@ from .playbooks import (
     run_playbooks,
     select_playbook,
 )
-from .sanitize import looks_like_injection, render_untrusted_literal, scrub, scrub_tags
 
 __all__ = [
     "CONTRACT_VERSION",

@@ -27,10 +27,12 @@ jobs:
 
       - name: Compare official documentation against the recorded baseline
         id: check
-        continue-on-error: true
+        # Actions runs this with `bash -e`, so a bare exit code 2 would end the step
+        # before it is recorded and the review issue below would never open.
         run: |
-          uv run python scripts/check_provider_docs.py --report reports/docs-change.md
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          code=0
+          uv run python scripts/check_provider_docs.py --report reports/docs-change.md || code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
 
       - name: Publish the report
         run: cat reports/docs-change.md >> "$GITHUB_STEP_SUMMARY"

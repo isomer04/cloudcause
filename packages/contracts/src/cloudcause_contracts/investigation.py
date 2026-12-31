@@ -25,6 +25,10 @@ from .settings import AgentMode
 InvestigationStatus = Literal["queued", "running", "completed", "failed"]
 WorkerStatus = Literal["ok", "partial", "failed", "skipped"]
 
+#: The longest period one side of a comparison may cover. Every day of both periods
+#: becomes a row in the report, so an open-ended range is a way to exhaust memory.
+MAX_PERIOD_DAYS = 3660
+
 
 class InvestigationRequest(CloudCauseModel):
     providers: list[Provider]
@@ -58,6 +62,32 @@ class InvestigationRequest(CloudCauseModel):
     @property
     def baseline_period(self) -> DateRange:
         return DateRange(start=self.comparison_start_date, end=self.comparison_end_date)
+
+    def period_problem(self) -> str | None:
+        """Why these two periods cannot be compared, or ``None`` when they can.
+
+        A method rather than a validator, because stored investigations are read
+        back through this model and an old bad request must still load.
+        """
+
+        for name, start, end in (
+            ("the investigated period", self.start_date, self.end_date),
+            ("the baseline period", self.comparison_start_date, self.comparison_end_date),
+        ):
+            if end < start:
+                return f"{name} ends on {end}, before it starts on {start}"
+            if (end - start).days + 1 > MAX_PERIOD_DAYS:
+                return f"{name} covers more than {MAX_PERIOD_DAYS:,} days"
+        shared_start = max(self.start_date, self.comparison_start_date)
+        shared_end = min(self.end_date, self.comparison_end_date)
+        if shared_start <= shared_end:
+            # A shared day would be counted as current spend and missing from the
+            # baseline, which reads as an increase that never happened.
+            return (
+                f"the two periods overlap from {shared_start} to {shared_end}; a day can be in the "
+                "investigated period or in the baseline, not both"
+            )
+        return None
 
     @property
     def live_agents_requested(self) -> bool:

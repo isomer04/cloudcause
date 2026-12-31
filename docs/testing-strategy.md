@@ -95,9 +95,9 @@ Run the API, ADK orchestrator, Strands worker, MAF worker, evidence validator, a
 
 ## 5. What the suite covers today
 
-433 tests pass offline in roughly 30 seconds with no keys, no network, and no
+683 tests pass offline in roughly 30 seconds with no keys, no network, and no
 Docker. The 15 skips are `tests/persistence`, which needs a PostgreSQL; with
-`CLOUDCAUSE_TEST_DATABASE_URL` set the suite is 448 passing and nothing skipped,
+`CLOUDCAUSE_TEST_DATABASE_URL` set the suite is 698 passing and nothing skipped,
 which is what CI runs. Layers present:
 `tests/unit`, `tests/contract`, `tests/gateway`, `tests/e2e`, `tests/knowledge`,
 `tests/mcp`, `tests/persistence`, `tests/rate_limit`, `tests/security`,
@@ -125,13 +125,13 @@ contract tests carry that assurance today.
 ## Running the suites
 
 ```bash
-uv run pytest tests -q                        # 433 offline, $0, no keys, no Docker
+uv run pytest tests -q                        # 683 offline, $0, no keys, no Docker
 uv run python evaluations/run_evaluation.py   # scored metrics report
 make live-evaluate                            # opt-in hosted-model quality gate
 ```
 
 The 15 skips are `tests/persistence`, which needs the PostgreSQL it stores
-investigation history and shared datasets in. Start one and the suite is 448
+investigation history and shared datasets in. Start one and the suite is 698
 passing with nothing skipped:
 
 ```bash

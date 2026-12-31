@@ -11,6 +11,9 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   distDir: process.env.CLOUDCAUSE_WEB_DIST_DIR ?? ".next",
   output: "standalone",
+  // The app has no images to optimize. Without this the server still answers
+  // /_next/image for anyone, which is where most recent Next.js advisories are.
+  images: { unoptimized: true },
   outputFileTracingRoot: __dirname,
   async headers() {
     return [

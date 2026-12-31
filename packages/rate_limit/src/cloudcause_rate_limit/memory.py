@@ -22,6 +22,14 @@ class _TokenBucket:
     tokens: float
     last_refill: float
     last_access: float
+    capacity: float
+    refill_per_second: float
+
+    def is_full(self, now: float) -> bool:
+        """Whether this bucket has refilled, so dropping it would change nothing."""
+
+        elapsed = max(0.0, now - self.last_refill)
+        return self.tokens + elapsed * self.refill_per_second >= self.capacity
 
 
 class MemoryRateLimiter:
@@ -89,13 +97,21 @@ class MemoryRateLimiter:
             now = self._clock.monotonic()
             bucket = self._buckets.get(key)
             if bucket is None:
-                bucket = _TokenBucket(tokens=capacity, last_refill=now, last_access=now)
+                bucket = _TokenBucket(
+                    tokens=capacity,
+                    last_refill=now,
+                    last_access=now,
+                    capacity=capacity,
+                    refill_per_second=refill_per_second,
+                )
                 self._buckets[key] = bucket
             else:
                 elapsed = max(0.0, now - bucket.last_refill)
                 bucket.tokens = min(capacity, bucket.tokens + elapsed * refill_per_second)
                 bucket.last_refill = now
             bucket.last_access = now
+            bucket.capacity = capacity
+            bucket.refill_per_second = refill_per_second
             if bucket.tokens >= cost:
                 bucket.tokens -= cost
                 return TokenBucketResult(allowed=True, remaining=bucket.tokens, retry_after_seconds=0.0)
@@ -140,7 +156,14 @@ class MemoryRateLimiter:
             if lock is not None and lock.locked():
                 continue
             bucket = self._buckets.get(key)
-            if bucket is not None and now - bucket.last_access >= older_than_seconds:
+            # Idle is not enough. The next caller gets a new, full bucket, so
+            # dropping one that is still refilling hands its quota back early: a
+            # 3-per-hour bucket swept after 5 idle minutes allows 3 every 5 minutes.
+            if (
+                bucket is not None
+                and now - bucket.last_access >= older_than_seconds
+                and bucket.is_full(now)
+            ):
                 del self._buckets[key]
                 self._bucket_locks.pop(key, None)
                 evicted += 1

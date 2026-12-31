@@ -30,7 +30,7 @@ from cloudcause_contracts import (
     get_settings,
 )
 from cloudcause_evidence import missing_cause_sources, rank_findings, validate_findings
-from cloudcause_focus import filter_records, to_focus_records
+from cloudcause_focus import ANALYZED_CHARGE_CATEGORIES, filter_records, to_focus_records
 from cloudcause_knowledge import KnowledgeStore, build_knowledge_provenance, load_knowledge_store
 from cloudcause_providers import get_data_provider
 from cloudcause_worker_core import AgentCallBudget, bind_agent_call_budget, reset_agent_call_budget
@@ -41,6 +41,14 @@ from .workers import WorkerClient, build_worker_clients
 
 class ProviderDataUnavailableError(RuntimeError):
     """No selected provider could supply cost data, so there is nothing to compare."""
+
+
+class InvalidPeriodError(ValueError):
+    """The two requested periods cannot be compared."""
+
+
+class MixedCurrencyError(RuntimeError):
+    """The selected providers bill in different currencies, so no total exists."""
 
 
 class Emitter(Protocol):
@@ -84,7 +92,9 @@ class Orchestrator:
 
     async def _load_costs(
         self, request: InvestigationRequest, emit: Emitter
-    ) -> tuple[list[CostRecord], list[Provenance], dict[Provider, set[str]], list[ProviderStatus]]:
+    ) -> tuple[
+        list[CostRecord], list[Provenance], dict[Provider, set[str]], list[ProviderStatus], list[str]
+    ]:
         """Normalize every selected provider, skipping the ones with no data source.
 
         A provider whose adapter cannot serve this request (a scenario that does
@@ -97,6 +107,7 @@ class Orchestrator:
         sources: list[Provenance] = []
         known_ids: dict[Provider, set[str]] = {}
         unavailable: list[ProviderStatus] = []
+        notes: list[str] = []
         periods = [request.current_period, request.baseline_period]
         for provider in request.providers:
             try:
@@ -127,12 +138,17 @@ class Orchestrator:
                     skipped=True,
                 )
                 continue
-            selected = filter_records(
+            in_scope = filter_records(
                 costs.items,
                 periods=periods,
                 providers=[provider],
                 account_ids=request.account_ids,
+                include_charge_categories=(),
             )
+            selected = filter_records(in_scope)
+            excluded = _excluded_charges(provider, in_scope, request)
+            if excluded:
+                notes.append(excluded)
             records.extend(selected)
             sources.append(costs.provenance)
             ids = {record.resource_id for record in costs.items if record.resource_id}
@@ -146,7 +162,7 @@ class Orchestrator:
                 data_through=costs.provenance.data_through.isoformat(),
                 origin=costs.provenance.origin,
             )
-        return records, sources, known_ids, unavailable
+        return records, sources, known_ids, unavailable, notes
 
     async def run(
         self,
@@ -171,9 +187,13 @@ class Orchestrator:
     ) -> InvestigationReport:
         emit = emit or _noop
         investigation_id = investigation_id or f"inv-{uuid.uuid4().hex[:12]}"
+        problem = request.period_problem()
+        if problem:
+            raise InvalidPeriodError(problem)
 
         emit("normalize", "Loading and normalizing provider cost data", status="started")
-        records, sources, known_ids, unavailable = await self._load_costs(request, emit)
+        records, sources, known_ids, unavailable, notes = await self._load_costs(request, emit)
+        _require_one_currency(records)
         skipped_providers = {status.provider for status in unavailable}
         active_providers: list[Provider] = [
             provider for provider in request.providers if provider not in skipped_providers
@@ -214,6 +234,7 @@ class Orchestrator:
         findings: list[Finding] = []
         statuses: list[ProviderStatus] = list(unavailable)
         warnings: list[str] = [f"[{status.provider}] skipped: {status.message}" for status in unavailable]
+        warnings.extend(notes)
         available_source_types: dict[Provider, set[str]] = {}
         for response in responses:
             findings.extend(response.findings)
@@ -289,6 +310,7 @@ class Orchestrator:
             baseline_period=request.baseline_period,
             total_current_cost=comparison.total_current_cost,
             total_baseline_cost=comparison.total_baseline_cost,
+            total_expected_baseline_cost=comparison.total_expected_baseline_cost,
             total_absolute_change=comparison.total_absolute_change,
             total_percent_change=comparison.total_percent_change,
             currency=currency,
@@ -362,6 +384,52 @@ class Orchestrator:
         return list(await asyncio.gather(*(call(task) for task in plan.tasks)))
 
 
+def _require_one_currency(records: list[CostRecord]) -> None:
+    """Refuse to add unlike money together.
+
+    An upload is held to one currency at ingest. Live connectors are not: each
+    account is billed in its own, and the report prints one total under one label.
+    """
+
+    by_currency: dict[str, set[str]] = {}
+    for record in records:
+        by_currency.setdefault(record.currency, set()).add(record.provider)
+    if len(by_currency) > 1:
+        billed = "; ".join(
+            f"{', '.join(sorted(providers))} in {currency}"
+            for currency, providers in sorted(by_currency.items())
+        )
+        raise MixedCurrencyError(
+            f"the selected data is billed in more than one currency ({billed}). CloudCause does not "
+            "convert between currencies, so investigate each currency on its own."
+        )
+
+
+def _excluded_charges(
+    provider: Provider, in_scope: list[CostRecord], request: InvestigationRequest
+) -> str | None:
+    """Name the money on the bill that the comparison leaves out.
+
+    Credits, tax, and charge types the parsers do not know are not usage signals.
+    Without this line the report's total differs from the invoice and does not say so.
+    """
+
+    excluded = [
+        record for record in in_scope if record.charge_category not in ANALYZED_CHARGE_CATEGORIES
+    ]
+    current = sum(r.effective_cost for r in excluded if request.current_period.contains(r.usage_date))
+    baseline = sum(r.effective_cost for r in excluded) - current
+    if not round(current, 2) and not round(baseline, 2):
+        return None
+    kinds = sorted({record.charge_category for record in excluded})
+    names = ", ".join("unrecognized charge type" if kind == "unknown" else kind for kind in kinds)
+    return (
+        f"[{provider}] {len(excluded)} row(s) are not in the totals or the comparison ({names}): "
+        f"{current:+,.2f} {excluded[0].currency} in the investigated period and {baseline:+,.2f} in "
+        "the baseline"
+    )
+
+
 def _dedupe_sources(sources: list[Provenance]) -> list[Provenance]:
     seen: set[tuple[str, str, str]] = set()
     unique: list[Provenance] = []
@@ -428,12 +496,33 @@ def _deterministic_summary(report: InvestigationReport, supported_ratio: float) 
         return " ".join(lines)
 
     attributed = report.reconciliation.attributed_change if report.reconciliation else 0.0
-    share = f"{(attributed / report.total_absolute_change) * 100:.0f}%" if report.total_absolute_change else "0%"
     count = len(report.findings)
     return (
         f"{_movement_sentence(report)} "
-        f"{count} evidence-backed finding{'s' if count != 1 else ''} "
-        f"account{'s' if count == 1 else ''} for {share} of the change, and "
+        f"{_coverage_sentence(count, attributed, report)}, and "
         f"{supported_ratio:.0%} of published findings cite both evidence and a versioned "
         "billing rule. Every recommendation needs human approval; CloudCause changed nothing."
+    )
+
+
+def _coverage_sentence(count: int, attributed: float, report: InvestigationReport) -> str:
+    """How much of the change the findings explain, as a share only when it is one.
+
+    Findings explain increases, and the total is net of whatever fell. When a saving
+    elsewhere hides part of an increase, the ratio passes 100% or turns negative and
+    stops meaning anything, so the amounts are stated instead.
+    """
+
+    total = report.total_absolute_change
+    plural = "" if count == 1 else "s"
+    if total > 0 and round(attributed / total, 2) <= 1.0:
+        verb = "accounts" if count == 1 else "account"
+        return (
+            f"{count} evidence-backed finding{plural} {verb} for "
+            f"{(attributed / total) * 100:.0f}% of the change"
+        )
+    verb = "explains" if count == 1 else "explain"
+    return (
+        f"{count} evidence-backed finding{plural} {verb} {attributed:,.2f} {report.currency} of "
+        "increases, partly or fully offset by decreases elsewhere"
     )

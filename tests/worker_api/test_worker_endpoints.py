@@ -158,6 +158,31 @@ async def test_live_call_budget_exhaustion_falls_back_to_playbooks(
     assert any("call budget exhausted" in warning for warning in response.warnings)
 
 
+async def test_a_model_providers_error_text_is_not_published(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report is readable by every visitor, and a 401 message quotes the key."""
+
+    class AuthenticationError(Exception):
+        status_code = 401
+
+    investigator = AwsInvestigator(settings)
+    request = await worker_request("aws", settings)
+    request.request.agent_mode = "live"
+
+    async def refuse(_ctx):
+        raise AuthenticationError("Incorrect API key provided: sk-***abcd in organization org-123")
+
+    monkeypatch.setattr(investigator, "run_live", refuse)
+    response = await investigator.investigate(request)
+
+    [warning] = [item for item in response.warnings if "agent unavailable" in item]
+    assert "AuthenticationError, HTTP 401" in warning
+    assert "sk-" not in warning and "org-123" not in warning
+    assert response.status == "partial"
+    assert response.findings
+
+
 async def test_context_failure_reports_that_no_live_agent_executed(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

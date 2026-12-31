@@ -158,7 +158,7 @@ def _build_candidate(
     current: DateRange,
     baseline: DateRange,
 ) -> AnomalyCandidate:
-    scale = current.days / baseline.days if baseline.days else 1.0
+    scale = _period_scale(current, baseline)
     expected_baseline = round(aggregate.baseline_cost * scale, 6)
     expected_quantity = aggregate.baseline_quantity * scale
     baseline_daily_average = aggregate.baseline_cost / baseline.days if baseline.days else 0.0
@@ -190,6 +190,28 @@ def _build_candidate(
         first_spike_date=_first_spike(aggregate, current, baseline_daily_average),
         is_new=aggregate.baseline_cost <= 0.0 and aggregate.current_cost > 0.0,
         currency=aggregate.currency,
+    )
+
+
+def _period_scale(current: DateRange, baseline: DateRange) -> float:
+    """What a baseline cost is multiplied by to cover as many days as the current period."""
+
+    return current.days / baseline.days if baseline.days else 1.0
+
+
+def _largest_increase_first(
+    aggregates: Iterable[_Aggregate], current: DateRange, baseline: DateRange
+) -> list[_Aggregate]:
+    """Order by the change that is reported, which is measured from the scaled baseline.
+
+    Ordering by the raw difference is only the same thing when both periods have the
+    same length. Against a longer baseline it puts a large steady resource last,
+    where the candidate limit then drops it.
+    """
+
+    scale = _period_scale(current, baseline)
+    return sorted(
+        aggregates, key=lambda item: item.current_cost - item.baseline_cost * scale, reverse=True
     )
 
 
@@ -253,7 +275,7 @@ def group_changes(
             baseline=baseline,
         )
         for index, aggregate in enumerate(
-            sorted(aggregates.values(), key=lambda item: item.current_cost - item.baseline_cost, reverse=True)
+            _largest_increase_first(aggregates.values(), current, baseline)
         )
     ]
     return changes
@@ -315,11 +337,7 @@ def group_changes_by_actor(
             baseline=baseline,
         )
         for index, aggregate in enumerate(
-            sorted(
-                aggregates.values(),
-                key=lambda item: item.current_cost - item.baseline_cost,
-                reverse=True,
-            )
+            _largest_increase_first(aggregates.values(), current, baseline)
         )
     ]
     return changes, allocation
@@ -359,11 +377,7 @@ def compare_provider(
             aggregates[key] = aggregate
         aggregate.add(record, in_current)
 
-    ordered = sorted(
-        aggregates.values(),
-        key=lambda item: item.current_cost - item.baseline_cost,
-        reverse=True,
-    )
+    ordered = _largest_increase_first(aggregates.values(), current, baseline)
     candidates: list[AnomalyCandidate] = []
     for index, aggregate in enumerate(ordered):
         candidate = _build_candidate(
@@ -378,8 +392,7 @@ def compare_provider(
 
     current_cost = round(sum(a.current_cost for a in aggregates.values()), 6)
     baseline_cost = round(sum(a.baseline_cost for a in aggregates.values()), 6)
-    scale = current.days / baseline.days if baseline.days else 1.0
-    expected_baseline = round(baseline_cost * scale, 6)
+    expected_baseline = round(baseline_cost * _period_scale(current, baseline), 6)
     total_change = round(current_cost - expected_baseline, 6)
     reconciliation = reconcile(
         total_change=total_change,
@@ -432,6 +445,7 @@ def compare_periods(
         providers=comparisons,
         total_current_cost=total_current,
         total_baseline_cost=total_baseline,
+        total_expected_baseline_cost=total_expected,
         total_absolute_change=total_change,
         total_percent_change=_percent(total_current, total_expected),
         reconciliation=reconcile(

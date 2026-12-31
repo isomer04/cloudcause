@@ -31,19 +31,25 @@ def _cell(text: str) -> str:
     return flattened
 
 
+def _line(text: object) -> str:
+    """One line of text. A name with a line break could otherwise start its own heading."""
+
+    return " ".join(str(text).split())
+
+
 def report_to_markdown(report: InvestigationReport) -> str:
     lines: list[str] = []
     lines.append(f"# CloudCause investigation {report.investigation_id}")
     lines.append("")
-    lines.append(f"**Question:** {report.question}")
+    lines.append(f"**Question:** {_line(report.question)}")
     lines.append(
         f"**Current period:** {report.current_period.label()} - "
         f"**baseline:** {report.baseline_period.label()}"
     )
     lines.append(
         f"**Total change:** {_money(report.total_absolute_change, report.currency)} "
-        f"({_percent(report.total_percent_change)}) from "
-        f"{_money(report.total_baseline_cost, report.currency)} to "
+        f"({_percent(report.total_percent_change)}) from a length-adjusted "
+        f"{_money(report.comparable_baseline_cost(), report.currency)} to "
         f"{_money(report.total_current_cost, report.currency)}"
     )
     data_through = report.data_through()
@@ -94,7 +100,7 @@ def report_to_markdown(report: InvestigationReport) -> str:
         lines.append("## Warnings")
         lines.append("")
         for warning in report.warnings:
-            lines.append(f"- {warning}")
+            lines.append(f"- {_line(warning)}")
         lines.append("")
 
     lines.append("## Findings")
@@ -104,7 +110,7 @@ def report_to_markdown(report: InvestigationReport) -> str:
         lines.append("")
     for index, finding in enumerate(report.findings, start=1):
         flag = " (uncertain)" if finding.is_uncertain else ""
-        lines.append(f"### {index}. [{finding.provider}] {finding.suspected_root_cause}{flag}")
+        lines.append(f"### {index}. [{finding.provider}] {_line(finding.suspected_root_cause)}{flag}")
         lines.append("")
         lines.append(f"- **Finding ID:** {finding.finding_id}")
         lines.append(f"- **Category:** {finding.category}")
@@ -114,8 +120,8 @@ def report_to_markdown(report: InvestigationReport) -> str:
             f"(estimated monthly impact {_money(finding.estimated_monthly_impact, report.currency)})"
         )
         if finding.affected_resources:
-            lines.append(f"- **Affected resources:** {', '.join(finding.affected_resources)}")
-        lines.append(f"- **Recommendation ({finding.risk} risk):** {finding.recommendation}")
+            lines.append(f"- **Affected resources:** {_line(', '.join(finding.affected_resources))}")
+        lines.append(f"- **Recommendation ({finding.risk} risk):** {_line(finding.recommendation)}")
         approval = "yes" if finding.requires_human_approval else "no"
         lines.append(f"- **Human approval required:** {approval}")
         for rule in finding.applied_rules:
@@ -125,7 +131,7 @@ def report_to_markdown(report: InvestigationReport) -> str:
                 f"{stale} - {rule.source_url}"
             )
         for warning in finding.warnings:
-            lines.append(f"- **Warning:** {warning}")
+            lines.append(f"- **Warning:** {_line(warning)}")
         lines.append("")
         lines.append("| Evidence ID | Source | Observed | Statement | Value |")
         lines.append("| --- | --- | --- | --- | --- |")
@@ -156,7 +162,7 @@ def report_to_markdown(report: InvestigationReport) -> str:
         lines.append("")
         for issue in report.validation_issues:
             target = f" ({issue.finding_id})" if issue.finding_id else ""
-            lines.append(f"- **{issue.severity}** {issue.code}{target}: {issue.detail}")
+            lines.append(f"- **{issue.severity}** {issue.code}{target}: {_line(issue.detail)}")
         lines.append("")
 
     lines.append("---")

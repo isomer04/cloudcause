@@ -9,6 +9,7 @@ dependencies = [
     "cloudcause-billing-knowledge",
     "cloudcause-anomaly-detection",
     "cloudcause-datasets",
+    "cloudcause-focus-normalizer",
     "mcp>=1.2",
 ]
 
@@ -29,3 +30,4 @@ cloudcause-providers = { workspace = true }
 cloudcause-billing-knowledge = { workspace = true }
 cloudcause-anomaly-detection = { workspace = true }
 cloudcause-datasets = { workspace = true }
+cloudcause-focus-normalizer = { workspace = true }

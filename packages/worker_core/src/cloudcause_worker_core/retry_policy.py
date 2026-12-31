@@ -29,11 +29,11 @@ def classify_live_agent_error(error: BaseException) -> RetryDecision:
         # immediately competes for the same exhausted capacity.
         return RetryDecision(retryable=False)
 
-    status_code = _status_code(error)
-    if status_code is not None:
-        if status_code == 429:
+    status = status_code(error)
+    if status is not None:
+        if status == 429:
             return RetryDecision(retryable=True, delay_seconds=_retry_after_seconds(error))
-        if 500 <= status_code < 600:
+        if 500 <= status < 600:
             return RetryDecision(retryable=True)
         return RetryDecision(retryable=False)
 
@@ -48,7 +48,9 @@ def classify_live_agent_error(error: BaseException) -> RetryDecision:
     return RetryDecision(retryable=False)
 
 
-def _status_code(error: BaseException) -> int | None:
+def status_code(error: BaseException) -> int | None:
+    """The HTTP status a provider SDK attached to its exception, if any."""
+
     for attr in ("status_code", "status"):
         value = getattr(error, attr, None)
         if isinstance(value, int):

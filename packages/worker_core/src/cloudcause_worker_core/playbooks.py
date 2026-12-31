@@ -13,15 +13,24 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from cloudcause_contracts import AnomalyCandidate, Evidence, Finding, MetricSeries, Risk, RuleType
+from cloudcause_contracts import (
+    AnomalyCandidate,
+    Evidence,
+    Finding,
+    MetricSeries,
+    Risk,
+    RuleType,
+    monthly_impact,
+    scrub,
+)
 
 from .context import InvestigationContext
 
-DAYS_PER_MONTH = 30.4
 MAX_METRIC_EVIDENCE = 3
 MAX_AUDIT_EVIDENCE = 3
 MAX_RECOMMENDATION_EVIDENCE = 2
 QUANTITY_GROWTH_THRESHOLD = 10.0
+MAX_NAME_IN_TEXT = 300
 
 # Confidence scoring. Weights are per evidence *kind*, not per item: audit data
 # is the only source that can name an actor and a moment, so it carries the most;
@@ -220,7 +229,9 @@ def gather_evidence(
     factory = ctx.evidence
     evidence: list[Evidence] = [factory.cost_change(candidate)]
 
-    usage = factory.usage_change(candidate)
+    usage = factory.usage_change(
+        candidate, baseline_scale=ctx.current_period.days / ctx.baseline_period.days
+    )
     if usage is not None:
         evidence.append(usage)
 
@@ -332,12 +343,16 @@ def _score_confidence(
 
 def _format(template: str, candidate: AnomalyCandidate, ctx: InvestigationContext) -> str:
     spike = candidate.first_spike_date.isoformat() if candidate.first_spike_date else "the period start"
+
+    def name(value: str) -> str:
+        return scrub(value, MAX_NAME_IN_TEXT)[0]
+
     return template.format(
-        key=candidate.key,
-        resource=candidate.resource_name or candidate.resource_id or candidate.key,
-        resource_id=candidate.resource_id or candidate.key,
-        service=candidate.service_name or "the service",
-        region=candidate.region_id or "an unknown region",
+        key=name(candidate.key),
+        resource=name(candidate.resource_name or candidate.resource_id or candidate.key),
+        resource_id=name(candidate.resource_id or candidate.key),
+        service=name(candidate.service_name or "the service"),
+        region=name(candidate.region_id or "an unknown region"),
         spike_date=spike,
         increase=f"{candidate.absolute_change:,.2f} {candidate.currency}",
         provider=ctx.provider.upper(),
@@ -406,7 +421,6 @@ def build_finding(
         uncertain = True
         warnings.append("Provider data for the end of the period is incomplete.")
 
-    daily_delta = candidate.absolute_change / max(ctx.current_period.days, 1)
     return Finding(
         finding_id=f"{ctx.provider.upper()}-F{index:02d}",
         provider=ctx.provider,
@@ -417,7 +431,7 @@ def build_finding(
         evidence=evidence,
         confidence=round(min(max(confidence, 0.0), 1.0), 3),
         actual_cost_increase=round(candidate.absolute_change, 2),
-        estimated_monthly_impact=round(daily_delta * DAYS_PER_MONTH, 2),
+        estimated_monthly_impact=monthly_impact(candidate.absolute_change, ctx.current_period.days),
         recommendation=recommendation or _format(spec.recommendation, candidate, ctx),
         risk=spec.risk,
         requires_human_approval=True,

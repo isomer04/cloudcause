@@ -8,6 +8,7 @@ the gateway, the orchestrator, both workers, and every MCP child process.
 
 from .assembly import (
     MissingCostSourceError,
+    SingleDayExportError,
     TooManySourcesError,
     add_source,
     build_source,
@@ -96,6 +97,7 @@ __all__ = [
     "MemoryDatasetStore",
     "MissingCostSourceError",
     "ParsedSource",
+    "SingleDayExportError",
     "SqlDatasetStore",
     "TooManySourcesError",
     "UnknownDatasetError",

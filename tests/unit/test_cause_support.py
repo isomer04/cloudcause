@@ -131,13 +131,27 @@ def test_a_provider_with_full_data_is_untouched_when_another_lacks_it() -> None:
         provider="azure",
         category="functions_retry_loop",
         affected_resources=[],
-        candidate_id=None,
+        candidate_id="azure-cand-00",
         evidence=[evidence("cost", provider="azure", evidence_id="AZ-E1")],
+    )
+    measured = comparison()
+    aws_side = measured.providers[0]
+    measured.providers.append(
+        aws_side.model_copy(
+            update={
+                "provider": "azure",
+                "candidates": [
+                    aws_side.candidates[0].model_copy(
+                        update={"provider": "azure", "candidate_id": "azure-cand-00"}
+                    )
+                ],
+            }
+        )
     )
     result = validate_findings(
         [aws, azure],
         known_resource_ids={"aws": {"nat-1"}},
-        comparison=comparison(),
+        comparison=measured,
         available_source_types={
             "aws": {"cost", "usage", "metric", "audit"},
             "azure": {"cost", "usage"},
