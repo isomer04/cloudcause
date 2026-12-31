@@ -210,6 +210,7 @@ def validate_findings(
                         working.evidence,
                         comparison.current_period.days if comparison else 1,
                     ),
+                    candidate.currency,
                 )
                 if working.agent_mode == "live"
                 else []

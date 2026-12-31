@@ -199,18 +199,18 @@ class NativeToolset:
         recommendation = _prose(recommendation)
         invented = unsupported_money(
             f"{category}\n{suspected_root_cause}\n{recommendation}",
-            measured_figures(
-                candidate,
-                self._candidate_evidence[candidate_id],
-                self.ctx.current_period.days,
-            ),
+            # Cited evidence only, which is all the publish gate can see. A figure
+            # accepted here from an uncited item would have its text withheld there.
+            measured_figures(candidate, cited, self.ctx.current_period.days),
+            candidate.currency,
         )
         if invented:
             return {
                 "accepted": False,
                 "error": (
                     f"money amounts {invented} do not match any measured figure for this candidate. "
-                    "Leave amounts out of the text, or repeat one from recalculate_attribution; "
+                    "Leave amounts out of the text, repeat one from recalculate_attribution, or cite the "
+                    "evidence an amount comes from; "
                     "the report adds the measured cost itself"
                 ),
             }
